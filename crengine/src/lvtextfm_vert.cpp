@@ -20,6 +20,68 @@
 // the enclosing translation unit — no local re-#define or forward decl needed.
 #include <vector>
 
+static bool isAsciiAlphaNumeric(lChar32 ch)
+{
+    return (ch >= U'0' && ch <= U'9') || (ch >= U'A' && ch <= U'Z')
+        || (ch >= U'a' && ch <= U'z');
+}
+
+// Keep phrases such as "I am" and "I have 3D books" together, even
+// across inline styles. CJK text and full-width punctuation delimit phrases.
+static bool hasTcyNeighbor(const lChar32 *text, int length, int pos, int step)
+{
+    for ( ; pos >= 0 && pos < length; pos += step ) {
+        lChar32 ch = text[pos];
+        if ( isAsciiAlphaNumeric(ch) )
+            return true;
+        // Skip ASCII spaces and punctuation, non-breaking spaces and smart quotes.
+        if ( (ch < U' ' || ch > U'~') && ch != U'\t' && ch != 0x00A0
+                && ch != 0x202F && ch != 0x2018 && ch != 0x2019
+                && ch != 0x201C && ch != 0x201D )
+            break;
+    }
+    return false;
+}
+
+// Adjust the cumulative advances in one pass before line fitting. Read the
+// whole token even across style boundaries, but combine only within one source.
+static void markVerticalAutoTcyRuns(LVFormatter *fmt)
+{
+    if ( !css_wm_is_vertical(fmt->m_writing_mode) )
+        return;
+    const int length = fmt->m_length;
+    const lChar32 *text = fmt->m_text;
+    int offset = 0;
+    for ( int i = 0; i < length; ) {
+        src_text_fragment_t *src = fmt->m_srcs[i];
+        if ( !src || !(src->flags & LTEXT_AUTO_TCY) || (fmt->m_flags[i] & LCHAR_IS_OBJECT)
+                || !src->t.font
+                || !isAsciiAlphaNumeric(text[i]) ) {
+            fmt->m_advance[i++] += offset;
+            continue;
+        }
+        int end = i + 1;
+        while ( end < length && isAsciiAlphaNumeric(text[end]) )
+            end++;
+        if ( end - i > 2 || fmt->m_srcs[end-1] != src
+                || hasTcyNeighbor(text, length, i-1, -1)
+                || hasTcyNeighbor(text, length, end, 1) ) {
+            while ( i < end )
+                fmt->m_advance[i++] += offset;
+            continue;
+        }
+        int before = i > 0 ? fmt->m_advance[i-1] : 0;
+        int after = before + ((LVFont *)src->t.font)->getSize();
+        offset = after - fmt->m_advance[end-1];
+        for ( ; i < end; i++ ) {
+            fmt->m_flags[i] |= LCHAR_AUTO_TCY;
+            if ( i + 1 < end )
+                fmt->m_flags[i] &= ~LCHAR_ALLOW_WRAP_AFTER;
+            fmt->m_advance[i] = after;
+        }
+    }
+}
+
 // =============================================================================
 // Small vertical-only hooks called from upstream-shaped lvtextfm.cpp code.
 // Keeping their policy and explanatory comments here leaves only compact,
@@ -1192,6 +1254,12 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
         fmt->copyText( start, end );
         // measure paragraph text (with LFNT_HINT_IS_VERTICAL, uses y_advance)
         fmt->measureText();
+        for ( int i = start; i < end; i++ ) {
+            if ( fmt->m_pbuffer->srctext[i].flags & LTEXT_AUTO_TCY ) {
+                markVerticalAutoTcyRuns(fmt);
+                break;
+            }
+        }
 
         // We keep as 'para' the first source text, as it carries
         // the text alignment to use with all added lines.
@@ -1680,6 +1748,13 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
             #endif
             if (endp > fmt->m_length)
                 endp = fmt->m_length;
+
+            // Even an emergency break must keep both halves of a pair together.
+            if ( endp > pos && endp < fmt->m_length
+                    && (fmt->m_flags[endp-1] & fmt->m_flags[endp] & LCHAR_AUTO_TCY) ) {
+                endp += endp == pos + 1 ? 1 : -1;
+                wrapPos = endp - 1;
+            }
 
             if ( is_css_first_line ) {
                 is_css_first_line = false;
@@ -2603,7 +2678,7 @@ void applyVerticalInlineBoxDraw(
 VerticalWordPlacement applyVerticalWordDraw(
     formatted_text_fragment_t * pbuffer,
     formatted_line_t * frmline, src_text_fragment_t * srcline,
-    formatted_word_t * word, LVFont * font,
+    formatted_word_t * word, LVFont * font, LVFontRef & fitted_font,
     int y, int line_x, const lvRect & clip, bool line_has_image,
     lUInt32 & drawFlags,
     VerticalDrawState & state)
@@ -2639,6 +2714,22 @@ VerticalWordPlacement applyVerticalWordDraw(
         int tcy_run_width = (int)font->getTextWidth(
                 srcline->t.text + word->t.start, (int)word->t.len,
                 srcline->lang_cfg);
+        // Wide pairs such as WW can otherwise overlap the next column.
+        // Use a smaller face only for automatic combinations.
+        if ( (srcline->flags & LTEXT_AUTO_TCY) && tcy_run_width > em ) {
+            ldomNode *node = (ldomNode *)srcline->object;
+            int size = em * em / tcy_run_width;
+            if ( size > 0 && node ) {
+                fitted_font = fontMan->GetFont(size, font->getWeight(), font->getItalic(),
+                    font->getFontFamily(), font->getTypeFace(), font->getFeatures(),
+                    node->getDocument()->getDocIndex(), false, NULL, node->getDocFragmentIdx());
+                if ( !fitted_font.isNull() ) {
+                    font = fitted_font.get();
+                    tcy_run_width = font->getTextWidth(srcline->t.text + word->t.start,
+                        word->t.len, srcline->lang_cfg);
+                }
+            }
+        }
         int em_x = line_x - frmline->height + (frmline->height - em) / 2;
         placement.x = em_x + (em - tcy_run_width) / 2;
         int y_slot_start = y + frmline->x + clamped_x;

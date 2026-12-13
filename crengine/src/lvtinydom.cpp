@@ -103,7 +103,7 @@ extern const int gDOMVersionCurrent = DOM_VERSION_CURRENT;
 // increment to force complete reload/reparsing of old file
 // vwm6: discard page splits made before forced writing-mode boundary and
 // negative-margin fixes. Keep fork and upstream caches distinct.
-#define CACHE_FILE_FORMAT_VERSION "3.05.84k-vwm6"
+#define CACHE_FILE_FORMAT_VERSION "3.05.84k-vwm7"
 /// increment following value to force re-formatting of old book after load
 // 0x0036: vertical-rl page splitter uses a separate vert_split_page_h field
 //         (= page_width) for page-split boundaries while keeping page_h at

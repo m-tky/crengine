@@ -201,7 +201,7 @@ struct VerticalWordPlacement {
 VerticalWordPlacement applyVerticalWordDraw(
     formatted_text_fragment_t * pbuffer,
     formatted_line_t * frmline, src_text_fragment_t * srcline,
-    formatted_word_t * word, LVFont * font,
+    formatted_word_t * word, LVFont * font, LVFontRef & fitted_font,
     int y, int line_x, const lvRect & clip, bool line_has_image,
     lUInt32 & drawFlags,
     VerticalDrawState & state);
