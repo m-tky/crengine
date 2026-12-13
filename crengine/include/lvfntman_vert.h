@@ -309,6 +309,23 @@ private:
     LVHashTable<lUInt32, VertBodyGlyphMetrics> * _cache;
 };
 
+// Sub-font of an hb-ft font, used for vertical (TTB) shaping only. HarfBuzz
+// asks for the vertical origin of every glyph on every TTB shaping call, and
+// hb-ft answers by loading the glyph outline each time (hinted, and with
+// charstring interpretation for CFF fonts). This caches the answers per glyph;
+// every other font function falls through to the parent unchanged.
+class LVFontVertShapingFont {
+public:
+    LVFontVertShapingFont() : _font(NULL) {}
+    ~LVFontVertShapingFont() { clear(); }
+
+    hb_font_t * get(hb_font_t * parent);
+    void clear();
+
+private:
+    hb_font_t * _font;
+};
+
 #include "lvfntman_vert_buffer.h"
 
 #endif  // __LV_FNT_MAN_VERT_H_INCLUDED__

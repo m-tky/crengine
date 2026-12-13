@@ -1706,6 +1706,7 @@ protected:
     // Fork-only: per-face TTB metrics cache for vertical-rl/lr rendering.
     LVFontVertGlyphMetricsCache      _vert_metrics_cache;
     LVFontVertBodyMetricsCache       _vert_body_metrics_cache;
+    LVFontVertShapingFont            _vert_shaping_font;
     bool           _drawMonochrome;
     hinting_mode_t _hintingMode;
     kerning_mode_t _kerningMode;
@@ -1989,6 +1990,16 @@ public:
         Clear();
     }
 
+    #if USE_HARFBUZZ==1
+    // Font to shape _hb_buffer with: vertical shaping uses a sub-font that
+    // caches glyph vertical origins (see LVFontVertShapingFont).
+    hb_font_t * getHBShapingFont() {
+        if ( HB_DIRECTION_IS_VERTICAL(hb_buffer_get_direction(_hb_buffer)) )
+            return _vert_shaping_font.get(_hb_font);
+        return _hb_font;
+    }
+    #endif
+
     void clearCache() {
         _glyph_cache.clear();
         _wcache.clear();
@@ -1996,6 +2007,7 @@ public:
         _rsbcache.clear();
         _vert_metrics_cache.clear();  // fork-only
         _vert_body_metrics_cache.clear();
+        _vert_shaping_font.clear();
         #if USE_HARFBUZZ==1
         _glyph_cache2.clear();
         _width_cache2.clear();
@@ -3236,7 +3248,7 @@ public:
                 setupHBFeatures(is_vertical_hb);
 
             // Shape
-            hb_shape(_hb_font, _hb_buffer, _hb_features.ptr(), (unsigned int)_hb_features.length());
+            hb_shape(getHBShapingFont(), _hb_buffer, _hb_features.ptr(), (unsigned int)_hb_features.length());
 
             // Harfbuzz has guessed and set a direction even if we did not provide one.
             #ifdef DEBUG_MEASURE_TEXT
@@ -4697,7 +4709,7 @@ public:
             }
 
             // Shape
-            hb_shape(_hb_font, _hb_buffer, _hb_features.ptr(), (unsigned int)_hb_features.length());
+            hb_shape(getHBShapingFont(), _hb_buffer, _hb_features.ptr(), (unsigned int)_hb_features.length());
 
             // If direction is RTL, hb_shape() has reversed the order of the glyphs, so
             // they are in visual order and ready to be iterated and drawn. So,

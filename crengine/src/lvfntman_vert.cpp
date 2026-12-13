@@ -756,6 +756,68 @@ bool LVFontVertBodyMetricsCache::get(hb_font_t * font, FT_Face face, lUInt32 gly
     return true;
 }
 
+namespace {
+
+struct VertOrigin {
+    hb_position_t x;
+    hb_position_t y;
+};
+typedef LVHashTable<lUInt32, VertOrigin> VertOriginTable;
+
+hb_bool_t getCachedVertOrigin(hb_font_t * font, void * font_data, hb_codepoint_t glyph,
+                              hb_position_t * x, hb_position_t * y, void * /* user_data */)
+{
+    VertOriginTable * table = (VertOriginTable *)font_data;
+    VertOrigin origin;
+    if (table->get(glyph, origin)) {
+        *x = origin.x;
+        *y = origin.y;
+        return true;
+    }
+    if (!hb_font_get_glyph_v_origin(hb_font_get_parent(font), glyph, x, y))
+        return false;
+    origin.x = *x;
+    origin.y = *y;
+    table->set(glyph, origin);
+    return true;
+}
+
+void destroyVertOriginTable(void * data)
+{
+    delete (VertOriginTable *)data;
+}
+
+hb_font_funcs_t * createVertShapingFontFuncs()
+{
+    hb_font_funcs_t * funcs = hb_font_funcs_create();
+    hb_font_funcs_set_glyph_v_origin_func(funcs, getCachedVertOrigin, NULL, NULL);
+    hb_font_funcs_make_immutable(funcs);
+    return funcs;
+}
+
+} // namespace
+
+hb_font_t * LVFontVertShapingFont::get(hb_font_t * parent)
+{
+    if (_font && hb_font_get_parent(_font) != parent)
+        clear();
+    if (!_font && parent) {
+        _font = hb_font_create_sub_font(parent);
+        static hb_font_funcs_t * funcs = createVertShapingFontFuncs();
+        hb_font_set_funcs(_font, funcs,
+                          new VertOriginTable(256), destroyVertOriginTable);
+    }
+    return _font ? _font : parent;
+}
+
+void LVFontVertShapingFont::clear()
+{
+    if (_font) {
+        hb_font_destroy(_font);
+        _font = NULL;
+    }
+}
+
 void LVFontVertBodyMetricsCache::clear()
 {
     if (_cache)
