@@ -3430,8 +3430,17 @@ public:
                                 // causing highlight rects to drift away from visible glyphs.
                                 if ( advance > 0 && hcl < len ) {
                                     if ( getJLReqVertClass(text[hcl]) == JLREQ_VERT_OTHER ) {
+                                        // Draw shapes these horizontally, without +vert/+vrt2,
+                                        // so measure the glyph it will draw: fonts like
+                                        // Adobe-Japan1 Pr6N substitute pre-rotated Latin and
+                                        // digits through vrt2, whose horizontal advance is a
+                                        // full em instead of the proportional width.
+                                        hb_codepoint_t h_glyph = glyph_info[hg].codepoint;
+                                        hb_codepoint_t nominal_glyph;
+                                        if ( hb_font_get_nominal_glyph(_hb_font, text[hcl], &nominal_glyph) )
+                                            h_glyph = nominal_glyph;
                                         hb_position_t h_adv = hb_font_get_glyph_h_advance(
-                                            _hb_font, glyph_info[hg].codepoint);
+                                            _hb_font, h_glyph);
                                         if ( h_adv > 0 )
                                             advance = FONT_METRIC_TO_PX(h_adv);
                                     } else {
@@ -4681,6 +4690,19 @@ public:
             bool is_render_rotate = (flags & LFNT_HINT_RENDER_ROTATE_FOR_VERTICAL) != 0;
             int rr_word_w = width;  // horizontal pixel width of the word (passed via width param)
             int rr_font_h = _height;
+            // The block is rotated and centred on the column by its full
+            // height, but glyphs sit at _baseline, below the whole line gap
+            // the font declares (_height includes it). Rotated, the gap ends
+            // up on one side and the text off the column axis (half the gap:
+            // half an em with DNP Shuei Mincho). Draw the glyphs centred in
+            // the block instead.
+            int rr_ink_shift = 0;
+            if (is_render_rotate) {
+                int ink_h = FONT_METRIC_TO_PX( _face->size->metrics.ascender )
+                          - FONT_METRIC_TO_PX( _face->size->metrics.descender );
+                if (ink_h > 0 && ink_h < rr_font_h)
+                    rr_ink_shift = (rr_font_h - ink_h) / 2;
+            }
             lUInt8 * rr_buf = NULL;
             if (is_render_rotate && rr_word_w > 0 && rr_font_h > 0) {
                 rr_buf = new lUInt8[(size_t)rr_word_w * rr_font_h]();
@@ -5232,7 +5254,7 @@ public:
                                         // render+rotate mode: composite glyph alpha into temp buffer
                                         // x0=x (word start, const), y=y_param (top of em-box, const in horizontal mode)
                                         int tx = gx - x0;  // relative x in temp buffer
-                                        int ty = gy - y;   // relative y (0 = top of em-box)
+                                        int ty = gy - y - rr_ink_shift;   // relative y (0 = top of em-box)
                                         int bw = item->bmp_width;
                                         int bh = item->bmp_height;
                                         int pitch = item->bmp_pitch > 0 ? item->bmp_pitch : bw;
