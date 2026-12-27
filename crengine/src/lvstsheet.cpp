@@ -178,6 +178,9 @@ enum css_decl_code {
     cssd_text_emphasis,
     cssd_text_emphasis2,
     cssd_text_emphasis3,
+    cssd_text_emphasis_style,
+    cssd_text_emphasis_style2,
+    cssd_text_emphasis_style3,
     cssd_visibility,
     cssd_line_break,
     cssd_line_break2,
@@ -333,6 +336,9 @@ static const char * css_decl_name[] = {
     "text-emphasis",
     "-webkit-text-emphasis",
     "-epub-text-emphasis",
+    "text-emphasis-style",
+    "-webkit-text-emphasis-style",
+    "-epub-text-emphasis-style",
     "visibility",
     "line-break",
     "-epub-line-break",
@@ -5614,7 +5620,10 @@ bool LVCssDeclaration::parse( const char * &decl, bool higher_importance, lxmlDo
             case cssd_text_emphasis:
             case cssd_text_emphasis2: // -webkit-text-emphasis
             case cssd_text_emphasis3: // -epub-text-emphasis
-                // text-emphasis shorthand: parse style keywords, skip color
+            case cssd_text_emphasis_style:
+            case cssd_text_emphasis_style2: // -webkit-text-emphasis-style
+            case cssd_text_emphasis_style3: // -epub-text-emphasis-style
+                // text-emphasis shorthand or text-emphasis-style longhand: parse style keywords, skip color
                 // Stores only the style (color support omitted for simplicity)
                 prop_code = cssd_text_emphasis;
                 IF_g_SET_n_AND_break(true, css_tes_inherit, css_tes_none);
