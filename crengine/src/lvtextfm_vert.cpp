@@ -405,6 +405,9 @@ struct VertColumnFitChar {
     JLReqVertClass jfm_class;
     int em;
     int effective_advance;
+    bool ruby;          // ruby box: cjk/jfm_class are its first base char
+    bool tail_cjk;      // and these its last one
+    JLReqVertClass tail_class;
 };
 
 struct VertColumnFitState {
@@ -491,6 +494,93 @@ static JLReqVertGlueSpec getVerticalBoundaryGlue(bool prev_cjk, JLReqVertClass p
     return spec;
 }
 
+// JFM class of a character set upright as CJK: one in none of the jfm-ujisv
+// lists (㈠, 々, 〇, ①, fullwidth letters...) is in its default class [0].
+// The ideographic space keeps no glue (CSS Text 4 trims punctuation next to it).
+static inline JLReqVertClass getVerticalCjkJfmClass( lChar32 c ) {
+    JLReqVertClass cls = getJLReqVertClass(c);
+    return cls == JLREQ_VERT_OTHER && c != 0x3000 ? JLREQ_VERT_CJK_BODY : cls;
+}
+
+static inline bool isVerticalUprightCjkChar( lChar32 c ) {
+    bool declared = lStr_isCJK(c) || (c >= 0x2460 && c <= 0x24FF);
+    return getVerticalTextTraits(&c, 1, declared, false).cjk;
+}
+
+struct VertRubyEdges {
+    bool found;
+    bool head_cjk;
+    bool tail_cjk;
+    JLReqVertClass head_class;
+    JLReqVertClass tail_class;
+    int em;
+};
+
+// A ruby box takes the JFM glue of its first base character before it and
+// of its last one after it, as if the annotation were not there (LuaTeX-ja
+// ltj-ruby; JLReq 3.3.8 keeps the half-em blank after 、。 before a ruby
+// base and lets the ruby overhang it).
+static VertRubyEdges getVerticalRubyEdges( ldomNode * node, int fallback_em ) {
+    VertRubyEdges e;
+    e.found = false;
+    e.head_cjk = e.tail_cjk = false;
+    e.head_class = e.tail_class = JLREQ_VERT_OTHER;
+    e.em = fallback_em;
+    if ( !isRubyInlineBox(node) )
+        return e;
+    LVFontRef font = node->getFont();
+    if ( !font.isNull() && font->getSize() > 0 )
+        e.em = font->getSize();
+    lChar32 first = 0, last = 0;
+    ldomNode * table = node->getChildNode(0);
+    for ( int i = 0; i < (int)table->getChildCount(); i++ ) {
+        ldomNode * part = table->getChildNode(i);
+        if ( !part || !part->isElement() || isRubyAnnotId(part->getNodeId()) )
+            continue;
+        if ( part->getChildCount() > 0 ) {
+            ldomNode * fc = part->getChildNode(0);
+            if ( fc && fc->isElement() && isRubyAnnotId(fc->getNodeId()) )
+                continue;
+        }
+        lString32 t = part->getText();
+        for ( int k = 0; k < t.length(); k++ ) {
+            if ( t[k] > 0x20 ) {
+                if ( !first )
+                    first = t[k];
+                last = t[k];
+            }
+        }
+    }
+    if ( !first )
+        return e;
+    e.found = true;
+    e.head_cjk = isVerticalUprightCjkChar(first);
+    e.tail_cjk = isVerticalUprightCjkChar(last);
+    if ( e.head_cjk )
+        e.head_class = getVerticalCjkJfmClass(first);
+    if ( e.tail_cjk )
+        e.tail_class = getVerticalCjkJfmClass(last);
+    return e;
+}
+
+// After a ruby box, the next character's glue is taken against its last base
+// character. Returns false (no glue) for other inline boxes.
+static bool getVerticalRubyTailInfo( const VertRubyEdges & e, VertWordLayoutInfo & info ) {
+    if ( !e.found )
+        return false;
+    info.text = true;
+    info.preformatted = false;
+    info.object = false;
+    info.inline_box = true;
+    info.image = false;
+    info.pad = false;
+    info.cjk = e.tail_cjk;
+    info.jfm_class = e.tail_class;
+    info.em = e.em;
+    info.effective_width = 0;
+    return true;
+}
+
 static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted_word_t * word ) {
     VertWordLayoutInfo info;
     info.text = false;
@@ -525,7 +615,7 @@ static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted
             (word->flags & LTEXT_WORD_IS_TCY) != 0).cjk;
     lChar32 first_char = src->t.text[word->t.start];
     if ( info.cjk )
-        info.jfm_class = getJLReqVertClass(first_char);
+        info.jfm_class = getVerticalCjkJfmClass(first_char);
 
     info.effective_width = getVerticalEffectiveTextWidth((int)word->width,
             info.em, info.cjk, info.jfm_class);
@@ -546,6 +636,9 @@ static VertColumnFitChar getVerticalColumnFitChar( LVFormatter* fmt, int index,
     item.inline_box = item.object && fmt->m_charindex[index] == INLINEBOX_CHAR_INDEX;
     item.jfm_class = JLREQ_VERT_OTHER;
     item.em = fallback_em;
+    item.ruby = false;
+    item.tail_cjk = false;
+    item.tail_class = JLREQ_VERT_OTHER;
 
     if ( !item.object && fmt->m_srcs[index] && fmt->m_srcs[index]->t.font ) {
         int sz = ((LVFont*)fmt->m_srcs[index]->t.font)->getSize();
@@ -557,6 +650,15 @@ static VertColumnFitChar getVerticalColumnFitChar( LVFormatter* fmt, int index,
     if ( item.inline_box ) {
         item.effective_advance = getVerticalInlineBoxDepth(fmt->m_srcs[index],
                 fmt->m_srcs[index]->o.width);
+        VertRubyEdges e = getVerticalRubyEdges((ldomNode *)fmt->m_srcs[index]->object, fallback_em);
+        if ( e.found ) {
+            item.ruby = true;
+            item.em = e.em;
+            item.cjk = e.head_cjk;
+            item.jfm_class = e.head_class;
+            item.tail_cjk = e.tail_cjk;
+            item.tail_class = e.tail_class;
+        }
         return item;
     }
     if ( item.object && fmt->m_srcs[index]
@@ -569,7 +671,7 @@ static VertColumnFitChar getVerticalColumnFitChar( LVFormatter* fmt, int index,
     if ( !item.object ) {
         item.cjk = getVerticalTextTraits(fmt->m_text + index, 1, item.cjk, false).cjk;
         if ( item.cjk )
-            item.jfm_class = getJLReqVertClass(fmt->m_text[index]);
+            item.jfm_class = getVerticalCjkJfmClass(fmt->m_text[index]);
     }
     item.effective_advance = getVerticalEffectiveTextWidth(adv_delta,
             item.em, item.cjk, item.jfm_class);
@@ -581,9 +683,9 @@ static int addVerticalColumnFitChar( VertColumnFitState & state,
     int effective_advance = item.effective_advance;
     // Match the layout post-pass spacing absent from m_advance:
     // xkanjiskip at CJK<->non-CJK boundaries and JFM inter-class glue between
-    // consecutive CJK chars.  Inline boxes reset the chain because their
-    // surrounding spacing is folded into their measured depth.
-    if ( !item.object && state.prev_class != 0 ) {
+    // consecutive CJK chars.  A ruby box takes the glue of its first and
+    // last base characters; other inline boxes reset the chain.
+    if ( (!item.object || item.ruby) && state.prev_class != 0 ) {
         JLReqVertClass prev = state.prev_cjk_class >= 0
             ? (JLReqVertClass)state.prev_cjk_class : JLREQ_VERT_OTHER;
         JLReqVertGlueSpec spec = getVerticalBoundaryGlue(state.prev_class < 0,
@@ -592,7 +694,11 @@ static int addVerticalColumnFitChar( VertColumnFitState & state,
     }
 
     state.used += effective_advance;
-    if ( item.object ) {
+    if ( item.ruby ) {
+        state.prev_class = item.tail_cjk ? -1 : +1;
+        state.prev_cjk_class = item.tail_cjk ? (int)item.tail_class : -1;
+    }
+    else if ( item.object ) {
         state.prev_class = 0;
         state.prev_cjk_class = -1;
     }
@@ -872,6 +978,16 @@ void alignLineHorizontalVerticalPostPass( LVFormatter* fmt, formatted_line_t * f
             // the following char's highlight rect (positioned by word->x) half
             // an em BELOW its glyph.  Use the same fallback chain as Draw.
             int ib_layout_depth = getVerticalInlineBoxDepth(srcline, (int)word->width);
+            VertRubyEdges ruby_edges;
+            ruby_edges.found = false;
+            if ( is_vert_frmline ) {
+                ruby_edges = getVerticalRubyEdges(node, fmt->m_pbuffer->strut_height);
+                if ( ruby_edges.found && have_prev_info && prev_info.text ) {
+                    JLReqVertGlueSpec spec = getVerticalBoundaryGlue(prev_info.cjk,
+                            prev_info.jfm_class, ruby_edges.head_cjk, ruby_edges.head_class);
+                    vert_layout_min_x += vertEighthsToPx(ruby_edges.em, spec.base_eighths);
+                }
+            }
             if ( RENDER_RECT_HAS_FLAG(node_fmt, BOX_IS_POSITIONNED) ) {
                 if ( is_vert_frmline ) {
                     // The box was positioned in a previous pass against an
@@ -902,7 +1018,7 @@ void alignLineHorizontalVerticalPostPass( LVFormatter* fmt, formatted_line_t * f
                     word->x = (lInt16)vertClampToInt16(clamped_x);
                     int nx = clamped_x + ib_layout_depth;
                     if ( nx > vert_layout_min_x ) vert_layout_min_x = nx;
-                    have_prev_info = false;
+                    have_prev_info = getVerticalRubyTailInfo(ruby_edges, prev_info);
                 }
                 continue;
             }
@@ -918,7 +1034,7 @@ void alignLineHorizontalVerticalPostPass( LVFormatter* fmt, formatted_line_t * f
                 word->x = (lInt16)vertClampToInt16(clamped_ib_x);
                 node_fmt.setX( frmline->x + clamped_ib_x );
                 vert_layout_min_x = clamped_ib_x + ib_layout_depth;
-                have_prev_info = false;
+                have_prev_info = getVerticalRubyTailInfo(ruby_edges, prev_info);
             } else {
                 node_fmt.setX( frmline->x + word->x );
             }

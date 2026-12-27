@@ -147,7 +147,9 @@ extern const int gDOMVersionCurrent = DOM_VERSION_CURRENT;
 // 0x0054: resolve logical box sides against the final writing-mode cascade.
 // 0x0055: preserve vertical writing mode on in-page footnote continuations.
 // 0x0056: measure sideways Latin using nominal glyph advances in vertical text.
-#define FORMATTING_VERSION_ID 0x0056
+// 0x0057: vertical text: JFM glue on both sides of ruby boxes and around
+//         upright CJK chars outside the jfm-ujisv lists (㈠ 々 〇 ...).
+#define FORMATTING_VERSION_ID 0x0057
 
 #ifndef DOC_DATA_COMPRESSION_LEVEL
 /// data compression level (0=no compression, 1=fast compressions, 3=normal compression)
