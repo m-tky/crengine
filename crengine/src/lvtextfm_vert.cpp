@@ -2328,14 +2328,17 @@ void applyVerticalLatinPostDraw(
 // drawVerticalEmphasisMarks
 //
 // Draws kenten / bouten (text-emphasis marks, JLReq §3.3.10) in vertical-rl
-// mode.  Each char in the word gets one mark in the inter-column space
-// to the right of the column (= x_mark = line_x).  CSS text-emphasis-style
-// values are mapped to Unicode characters per the CSS3 Text Decoration spec.
+// mode.  Each char in the word gets one mark, half the font size (CSS Text
+// Decoration 3 § 3.2), right against the right side of its glyph
+// (glyph_right = the glyph's em box right edge, so the mark lies in the
+// inter-column space and not on the next column).  A tate-chu-yoko run is
+// one char of the column and gets one mark.  CSS text-emphasis-style values
+// are mapped to Unicode characters per the CSS3 Text Decoration spec.
 // =============================================================================
 void drawVerticalEmphasisMarks(
     LVDrawBuf * buf, formatted_line_t * frmline,
     src_text_fragment_t * srcline, formatted_word_t * word,
-    LVFont * font, int y, int line_x, const lvRect & clip,
+    LVFont * font, int y, int glyph_right, const lvRect & clip,
     const VerticalDrawState & state)
 {
     if ( !(srcline->flags & LTEXT_HAS_EXTRA) )
@@ -2359,34 +2362,62 @@ void drawVerticalEmphasisMarks(
         default:                    mark = 0x2022; break; // • filled dot (initial)
     }
     int em = font->getSize();
-    // In vertical-rl, marks go to the right of each char (= "before" dir).
-    int x_mark = line_x;
+    int mark_em = em / 2;
+    if ( mark_em < 1 )
+        return;
+    LVFontRef mark_font = fontMan->GetFont(mark_em, font->getWeight(),
+        font->getItalic() != 0, font->getFontFamily(), font->getTypeFace());
+    if ( mark_font.isNull() )
+        return;
+    // Centre the mark's ink in a mark_em box right of the glyph: the mark
+    // may come from a fallback font whose baseline sits elsewhere.
+    LVFont::glyph_info_t gi;
+    if ( !mark_font->getGlyphInfo(mark, &gi, '?') )
+        return;
+    int mark_dx = mark_em / 2 - gi.originX - gi.blackBoxX / 2;
+    int mark_dy = gi.originY - gi.blackBoxY / 2 - mark_font->getBaseline();
     int char_count = word->t.len;
+    bool is_tcy = (word->flags & LTEXT_WORD_IS_TCY) != 0;
+    bool is_rotated = getVerticalTextTraits(srcline->t.text + word->t.start,
+        char_count,
+        (word->flags & (LTEXT_WORD_IS_CJK | LTEXT_WORD_IS_FLEXIBLE_WIDTH_CJK)) != 0,
+        is_tcy).rotated;
+    int mark_count = is_tcy ? 1 : char_count;
     // Per-char column advance: half-em JFM punctuation (、。「」・ etc.) occupies
-    // em/2, not a full em.  Assuming a uniform em grid drifts the marks off
-    // their glyphs once the word contains compacted punctuation.  Sum the
-    // actual JFM slot widths so each mark sits over its own char.
+    // em/2, not a full em; a TCY run takes its laid-out slot, and the chars of
+    // a sideways Latin word share the word's width.
     int total_adv = 0;
-    for ( int mc = 0; mc < char_count; mc++ ) {
-        lChar32 ch = srcline->t.text[word->t.start + mc];
-        total_adv += em * getJLReqVertLayout(getJLReqVertClass(ch)).width_halves / 2;
+    if ( is_tcy || is_rotated ) {
+        total_adv = (int)word->width > 0 ? (int)word->width : em;
+    } else {
+        for ( int mc = 0; mc < char_count; mc++ ) {
+            lChar32 ch = srcline->t.text[word->t.start + mc];
+            total_adv += em * getJLReqVertLayout(getJLReqVertClass(ch)).width_halves / 2;
+        }
     }
     int clamped_x = word->x;
     if ( clamped_x < state.vert_min_next_x - total_adv )
         clamped_x = state.vert_min_next_x - total_adv;
     int adv = 0;
-    for ( int mc = 0; mc < char_count; mc++ ) {
-        lChar32 ch = srcline->t.text[word->t.start + mc];
-        int slot = em * getJLReqVertLayout(getJLReqVertClass(ch)).width_halves / 2;
-        // Center the mark within this char's slot (so a half-em punctuation's
+    for ( int mc = 0; mc < mark_count; mc++ ) {
+        int slot;
+        if ( is_tcy )
+            slot = total_adv;
+        else if ( is_rotated )
+            slot = total_adv * (mc + 1) / mark_count - total_adv * mc / mark_count;
+        else
+            slot = em * getJLReqVertLayout(getJLReqVertClass(
+                    srcline->t.text[word->t.start + mc])).width_halves / 2;
+        // Centre the mark on this char's slot (so a half-em punctuation's
         // mark is not nudged toward the next char).
-        int y_mark = y + frmline->x + clamped_x + adv + (slot - em) / 2;
+        int slot_top = y + frmline->x + clamped_x + adv;
         // Draw whenever the slot's top is inside the clip band; a char straddling
         // clip.bottom still gets its mark (the glyph drawer clips it) rather than
         // being silently skipped.
-        if ( y_mark + em > clip.top && y_mark < clip.bottom ) {
-            font->DrawTextString(buf, x_mark, y_mark, &mark, 1, '?',
-                NULL, false, NULL, 0, 0, em, 0, 0, 0);
+        if ( slot_top + slot > clip.top && slot_top < clip.bottom ) {
+            mark_font->DrawTextString(buf, glyph_right + mark_dx,
+                slot_top + slot / 2 + mark_dy, &mark, 1, '?',
+                NULL, false, NULL, 0, 0, mark_em, 0, 0, 0);
         }
         adv += slot;
     }

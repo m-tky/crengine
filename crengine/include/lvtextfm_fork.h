@@ -153,12 +153,12 @@ void applyVerticalLatinPostDraw(
     const lvRect & clip, int y);
 
 // Draw vertical-mode emphasis marks (kenten / bouten — JLReq §3.3.10).  In
-// vertical-rl the marks sit in the inter-column space to the right of each
-// char, one per character in the word.
+// vertical-rl the marks, half the font size, sit right of each char's glyph
+// (glyph_right), one per character in the word, one per TCY run.
 void drawVerticalEmphasisMarks(
     LVDrawBuf * buf, formatted_line_t * frmline,
     src_text_fragment_t * srcline, formatted_word_t * word,
-    LVFont * font, int y, int line_x, const lvRect & clip,
+    LVFont * font, int y, int glyph_right, const lvRect & clip,
     const VerticalDrawState & state);
 
 // Vertical-mode image draw positioning (defined in lvtextfm_vert.cpp).

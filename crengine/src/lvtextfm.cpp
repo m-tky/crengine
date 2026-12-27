@@ -7514,8 +7514,18 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                     }
                     // Fork: extracted vertical-mode emphasis marks (kenten/bouten).
                     if ( is_vertical && !vert_skip_draw ) {
+                        // Right edge of the char's em box, where the marks go.
+                        int em = font->getSize();
+                        int glyph_right;
+                        if ( word->flags & LTEXT_WORD_IS_TCY )
+                            glyph_right = line_x - (int)frmline->height
+                                + ((int)frmline->height + em) / 2;
+                        else if ( word_is_latin_in_vertical )
+                            glyph_right = x0 + (font->getHeight() + em) / 2;
+                        else
+                            glyph_right = x0 + em;
                         drawVerticalEmphasisMarks(buf, frmline, srcline, word, font,
-                            y, line_x, clip, vstate);
+                            y, glyph_right, clip, vstate);
                     }
                     /* To display the added letter spacing % at end of line
                     if (j == frmline->word_count-1 && word->added_letter_spacing ) {
