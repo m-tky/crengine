@@ -26,16 +26,35 @@ static bool isAsciiAlphaNumeric(lChar32 ch)
         || (ch >= U'a' && ch <= U'z');
 }
 
-// Keep phrases such as "I am" and "I have 3D books" together, even
-// across inline styles. CJK text and full-width punctuation delimit phrases.
-static bool hasTcyNeighbor(const lChar32 *text, int length, int pos, int step)
+// Treat non-CJK letters, digits, and combining modifiers as part of the same
+// word or number token so that runs like "éA" are rejected as a whole rather
+// than split before the length limit is applied.
+static bool isAutoTcyWordOrNumberChar(lChar32 ch, lUInt16 flags)
 {
+    if ( flags & (LCHAR_IS_CJK | LCHAR_IS_OBJECT) )
+        return false;
+    return (lGetCharProps(ch) & (CH_PROP_ALPHA | CH_PROP_DIGIT | CH_PROP_MODIFIER)) != 0;
+}
+
+// Keep phrases such as "I am" and "I have 3D books" together, and avoid
+// splitting numbers such as "1.2", even across inline styles. CJK text,
+// objects, and full-width punctuation delimit phrases.
+static bool hasTcyNeighbor(const LVFormatter *fmt, int pos, int step)
+{
+    const int length = fmt->m_length;
+    const lChar32 *text = fmt->m_text;
     for ( ; pos >= 0 && pos < length; pos += step ) {
+        lUInt16 flags = fmt->m_flags[pos];
+        if ( flags & LCHAR_IS_OBJECT )
+            break;
         lChar32 ch = text[pos];
-        if ( isAsciiAlphaNumeric(ch) )
+        if ( isAutoTcyWordOrNumberChar(ch, flags) )
             return true;
-        // Skip ASCII spaces and punctuation, non-breaking spaces and smart quotes.
+        // Skip ASCII spaces and punctuation, non-breaking spaces, soft/Unicode
+        // hyphens, and smart quotes. Check smart quotes even when a CJK font
+        // marks them LCHAR_IS_CJK.
         if ( (ch < U' ' || ch > U'~') && ch != U'\t' && ch != 0x00A0
+                && ch != 0x00AD && ch != 0x2010 && ch != 0x2011
                 && ch != 0x202F && ch != 0x2018 && ch != 0x2019
                 && ch != 0x201C && ch != 0x201D )
             break;
@@ -44,7 +63,8 @@ static bool hasTcyNeighbor(const lChar32 *text, int length, int pos, int step)
 }
 
 // Adjust the cumulative advances in one pass before line fitting. Read the
-// whole token even across style boundaries, but combine only within one source.
+// whole word or number token across style boundaries and check phrase
+// boundaries before applying the length limit, then combine only within one source.
 static void markVerticalAutoTcyRuns(LVFormatter *fmt)
 {
     if ( !css_wm_is_vertical(fmt->m_writing_mode) )
@@ -53,19 +73,24 @@ static void markVerticalAutoTcyRuns(LVFormatter *fmt)
     const lChar32 *text = fmt->m_text;
     int offset = 0;
     for ( int i = 0; i < length; ) {
-        src_text_fragment_t *src = fmt->m_srcs[i];
-        if ( !src || !(src->flags & LTEXT_AUTO_TCY) || (fmt->m_flags[i] & LCHAR_IS_OBJECT)
-                || !src->t.font
-                || !isAsciiAlphaNumeric(text[i]) ) {
+        if ( !isAutoTcyWordOrNumberChar(text[i], fmt->m_flags[i]) ) {
             fmt->m_advance[i++] += offset;
             continue;
         }
         int end = i + 1;
-        while ( end < length && isAsciiAlphaNumeric(text[end]) )
+        while ( end < length && isAutoTcyWordOrNumberChar(text[end], fmt->m_flags[end]) )
             end++;
-        if ( end - i > 2 || fmt->m_srcs[end-1] != src
-                || hasTcyNeighbor(text, length, i-1, -1)
-                || hasTcyNeighbor(text, length, end, 1) ) {
+        src_text_fragment_t *src = fmt->m_srcs[i];
+        bool eligible = (end - i <= 2)
+            && src && (src->flags & LTEXT_AUTO_TCY) && src->t.font
+            && fmt->m_srcs[end - 1] == src;
+        for ( int j = i; eligible && j < end; j++ ) {
+            if ( fmt->m_srcs[j] != src || !isAsciiAlphaNumeric(text[j]) )
+                eligible = false;
+        }
+        if ( eligible && (hasTcyNeighbor(fmt, i - 1, -1) || hasTcyNeighbor(fmt, end, 1)) )
+            eligible = false;
+        if ( !eligible ) {
             while ( i < end )
                 fmt->m_advance[i++] += offset;
             continue;

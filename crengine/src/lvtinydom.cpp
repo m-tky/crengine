@@ -10785,6 +10785,27 @@ lvPoint ldomXPointer::toPoint(bool extended) const
     return rc.topLeft();
 }
 
+// A vertical TCY run sets its characters horizontally inside one column slot
+// [word->x, word->x + word->width]; horizontal glyph advances do not map onto
+// the vertical inline axis.
+static void setVerticalTcyCharRect(lvRect & rect, const lvRect & rc,
+    const formatted_line_t * frmline, const formatted_word_t * word,
+    int offset, bool extended)
+{
+    rect.top = rc.top + frmline->y;
+    rect.bottom = rect.top + frmline->height;
+    if ( offset >= word->t.start + word->t.len ) {
+        rect.left = word->x + word->width + rc.left + frmline->x;
+        rect.right = rect.left + 1;
+    }
+    else {
+        rect.left = word->x + rc.left + frmline->x;
+        rect.right = extended
+            ? (rect.left + (word->width > 0 ? word->width : 1))
+            : (rect.left + 1);
+    }
+}
+
 /// returns caret rectangle for pointer inside formatted document
 // (with extended=true, consider paddings and borders)
 // Note that extended / ldomXPointer::getRectEx() is only used (by cre.cpp)
@@ -11200,6 +11221,15 @@ bool ldomXPointer::getRect(lvRect & rect, bool extended, bool adjusted, int * ct
                                     }
                                     return true;
                                 }
+                                if ( word->flags & LTEXT_WORD_IS_TCY ) {
+                                    setVerticalTcyCharRect(rect, rc, frmline, word, offset, extended);
+                                    if ( ctxFlags ) {
+                                        *ctxFlags |= ctxFlagsBase;
+                                        if ( word_is_rtl )
+                                            *ctxFlags |= RECT_CTX_IS_RTL;
+                                    }
+                                    return true;
+                                }
                                 lUInt32 hints = WORD_FLAGS_TO_FNT_FLAGS(word->flags);
                                 font->measureText(
                                     str.c_str()+word->t.start,
@@ -11363,6 +11393,11 @@ bool ldomXPointer::getRect(lvRect & rect, bool extended, bool adjusted, int * ct
                             rect.top = rc.top + frmline->y;
                             rect.right = rect.left + 1;
                             rect.bottom = rect.top + frmline->height;
+                            // No ctxFlags to set
+                            return true;
+                        }
+                        if ( word->flags & LTEXT_WORD_IS_TCY ) {
+                            setVerticalTcyCharRect(rect, rc, frmline, word, offset, extended);
                             // No ctxFlags to set
                             return true;
                         }
