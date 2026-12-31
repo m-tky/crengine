@@ -1604,6 +1604,7 @@ public:
                 // in word->flags if needed later for drawing).
 
                 bool preformatted = (src->flags & LTEXT_FLAG_PREFORMATTED);
+                bool combined_upright = isVerticalCombinedText(this, src);
                 for ( int k=0; k<len; k++ ) {
                     lChar32 c = m_text[pos];
 
@@ -1844,6 +1845,15 @@ public:
                             has_rtl = lStr_isRTL(c);
                         }
                     #endif
+
+                    if ( combined_upright ) {
+                        // One upright cell: no break inside, and no CJK char
+                        // in it making a word of its own
+                        if ( k > 0 )
+                            m_flags[pos-1] &= ~LCHAR_ALLOW_WRAP_AFTER;
+                        if ( len > 1 )
+                            m_flags[pos] &= ~(LCHAR_IS_CJK | LCHAR_IS_FLEXIBLE_WIDTH_CJK);
+                    }
 
                     m_charindex[pos] = k;
                     m_srcs[pos] = src;
@@ -4191,6 +4201,11 @@ void addLineHorizontal( LVFormatter* fmt, int start, int end, int x, src_text_fr
             // It would be drawn as a space, but the next CJKchar would override
             // it when it is drawn next.
 
+            if ( i<end && newSrc==lastSrc && isVerticalCombinedText(fmt, newSrc) ) {
+                // A space or a script change does not split a combined upright run
+                space = false;
+                scriptChanged = false;
+            }
             if ( i>wstart && (   newSrc!=lastSrc
                               || space
                               || lastWord

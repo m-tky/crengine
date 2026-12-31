@@ -94,6 +94,7 @@ void prepareVerticalSingleImageLineAlignment(
     LVFormatter * fmt, formatted_line_t * frmline);
 
 // Vertical word-formation hooks used by addLineHorizontal().
+bool isVerticalCombinedText( LVFormatter * fmt, src_text_fragment_t * src );
 void applyVerticalTcyWord(
     LVFormatter * fmt, src_text_fragment_t * srcline,
     formatted_word_t * word, LVFont * font);

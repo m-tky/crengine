@@ -91,6 +91,34 @@ static bool isTcyDigitRun(
     return true;
 }
 
+// A text node with text-combine-upright: all is one upright cell, to be
+// kept whole: no line break and no word split inside it.
+bool isVerticalCombinedText( LVFormatter * fmt, src_text_fragment_t * src )
+{
+    return src && css_wm_is_vertical(fmt->m_writing_mode)
+        && (src->flags & LTEXT_IS_TCY) && !(src->flags & LTEXT_SRC_IS_OBJECT)
+        && getLTextExtraProperty(src, LTEXT_EXTRA_CSS_TEXT_COMBINE_UPRIGHT) == css_tcu_all;
+}
+
+// A column ending at endp must not cut a combined upright run: end it
+// before the run, or after it when the run starts the column.
+static int moveVerticalBreakOutOfCombinedText( LVFormatter * fmt, int pos, int endp )
+{
+    if ( endp <= pos || endp >= fmt->m_length )
+        return endp;
+    src_text_fragment_t * src = fmt->m_srcs[endp];
+    if ( fmt->m_srcs[endp-1] != src || !isVerticalCombinedText(fmt, src) )
+        return endp;
+    int run_start = endp - 1;
+    while ( run_start > pos && fmt->m_srcs[run_start-1] == src )
+        run_start--;
+    if ( run_start > pos )
+        return run_start;
+    while ( endp < fmt->m_length && fmt->m_srcs[endp] == src )
+        endp++;
+    return endp;
+}
+
 void applyVerticalTcyWord(
     LVFormatter * fmt, src_text_fragment_t * srcline,
     formatted_word_t * word, LVFont * font)
@@ -1585,6 +1613,10 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                 #endif
             }
             int endp = wrapPos + (lastMandatoryWrap<0 ? 1 : 0);
+            if ( lastMandatoryWrap < 0 ) {
+                endp = moveVerticalBreakOutOfCombinedText(fmt, pos, endp);
+                wrapPos = endp - 1;
+            }
 
             // burasage-kinsoku: if the first char of the next column is a
             // trailing punctuation that cannot start a column (line-start kinsoku: 。、etc.),
@@ -1663,6 +1695,10 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                         endp--;
                         moved = true;
                     }
+                }
+                if ( moved ) {
+                    endp = moveVerticalBreakOutOfCombinedText(fmt, pos, endp);
+                    wrapPos = endp - 1;
                 }
                 if ( !moved ) break;
                 kinsoku_cascade--;
