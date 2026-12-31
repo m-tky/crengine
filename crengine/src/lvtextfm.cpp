@@ -7345,6 +7345,7 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                     bool vert_skip_draw = false;
                     bool word_is_latin_in_vertical = false;
                     bool word_is_exact_hanging = false;
+                    int tcy_scale_x = 0;
                     if ( srcline->flags & LTEXT_MATH_TRANSFORM ) {
                         ldomNode * node = (ldomNode *) srcline->object;
                         // Parent of text node, which, having this flag, must be erm_final
@@ -7368,6 +7369,7 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                             vert_skip_draw = placement.skip_draw;
                             word_is_latin_in_vertical = placement.rotated;
                             word_is_exact_hanging = placement.exact_hanging;
+                            tcy_scale_x = placement.scale_x;
                             if (getenv("CRE_LOG_VERT_MARKS") && !vert_skip_draw) {
                                 fprintf(stderr,
                                     "VERT_GLYPH text=U+%04X line=(x:%d y:%d w:%d h:%d) "
@@ -7382,7 +7384,9 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                             y0 = line_y + (frmline->baseline - font->getBaseline()) + word->y;
                         }
                         w = h = 0; // unused
-                        if ( word->flags & LTEXT_WORD_IS_CJK && m_pbuffer->cjk_width_scale_percent != 100 ) {
+                        if ( drawFlags & LFNT_HINT_SCALE_X )
+                            w = tcy_scale_x; // passed via the otherwise unused 'target_w'
+                        else if ( word->flags & LTEXT_WORD_IS_CJK && m_pbuffer->cjk_width_scale_percent != 100 ) {
                             // We want the glyph drawn in the middle of the scaled width: delegate this
                             // to font->DrawTextString() (this simplifies a lot cjk width handling, as we
                             // don't need to consider it as spacing added on the right of glyph, and the

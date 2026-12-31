@@ -1238,6 +1238,53 @@ static inline void drawGlyphItem(LVDrawBuf * buf, int x, int y,
         buf->Draw(x, y, item->bmp, item->bmp_width, item->bmp_height, palette);
 }
 
+// Draw a glyph scaled horizontally by scale_x (16.16, below 1) about run_x,
+// x being its unscaled position. Each source column is spread over the
+// destination pixels it overlaps: FreeType's coverage is an area measure,
+// so this is what rasterizing the scaled outline would give, and it works
+// the same for glyphs of fallback fonts and for colour bitmaps.
+static void drawGlyphItemScaledX(LVDrawBuf * buf, int run_x, int x, int y,
+        LVFontGlyphCacheItem * item, int scale_x, const lUInt32 * palette)
+{
+    int bpp = item->bmp_pixelformat == 4 ? 4 : 1;
+    int src_w = item->bmp_width;
+    int h = item->bmp_height;
+    lInt64 left = ((lInt64)run_x << 16) + (lInt64)(x - run_x) * scale_x;
+    int dst_x = (int)(left >> 16);
+    lInt64 frac = left - ((lInt64)dst_x << 16);
+    int dst_w = (int)((frac + (lInt64)src_w * scale_x + 0xFFFF) >> 16);
+    if ( src_w <= 0 || h <= 0 || dst_w <= 0 )
+        return;
+    lUInt32 * acc = new lUInt32[dst_w * bpp];
+    lUInt8 * dst = new lUInt8[dst_w * bpp * h];
+    for ( int row = 0; row < h; row++ ) {
+        const lUInt8 * src = item->bmp + row * item->bmp_pitch;
+        memset(acc, 0, dst_w * bpp * sizeof(lUInt32));
+        for ( int sx = 0; sx < src_w; sx++ ) {
+            lInt64 a = frac + (lInt64)sx * scale_x;
+            lInt64 b = a + scale_x;
+            for ( int dx = (int)(a >> 16); dx < dst_w && ((lInt64)dx << 16) < b; dx++ ) {
+                lInt64 lo = a > ((lInt64)dx << 16) ? a : ((lInt64)dx << 16);
+                lInt64 hi = b < ((lInt64)(dx + 1) << 16) ? b : ((lInt64)(dx + 1) << 16);
+                lUInt32 overlap = (lUInt32)(hi - lo);
+                for ( int c = 0; c < bpp; c++ )
+                    acc[dx * bpp + c] += src[sx * bpp + c] * overlap;
+            }
+        }
+        lUInt8 * out = dst + row * dst_w * bpp;
+        for ( int i = 0; i < dst_w * bpp; i++ ) {
+            lUInt32 v = (acc[i] + 0x8000) >> 16;
+            out[i] = v > 255 ? 255 : (lUInt8)v;
+        }
+    }
+    if ( bpp == 4 )
+        buf->DrawColorGlyph(dst_x, y, dst, dst_w, h, dst_w * 4, palette);
+    else
+        buf->Draw(dst_x, y, dst, dst_w, h, palette);
+    delete[] acc;
+    delete[] dst;
+}
+
 // Vertical-rl glyph rotation helpers — definitions live in fork-only
 // lvfntman_vert.cpp (which absorbed the former lvfntman_vert_slot.cpp).
 bool needsVerticalRotation90CW(lChar32 c);
@@ -4604,6 +4651,15 @@ public:
         // measure character widths
         bool isHyphen = false;
         int x0 = x;
+        // LFNT_HINT_SCALE_X (text-combine-upright compression): glyphs are
+        // drawn scaled about x0, while the pen keeps its unscaled value.
+        int scale_x = (flags & LFNT_HINT_SCALE_X) && target_w > 0 && target_w < 0x10000 ? target_w : 0;
+        auto drawItem = [&](int gx, int gy, LVFontGlyphCacheItem * item) {
+            if ( scale_x )
+                drawGlyphItemScaledX(buf, x0, gx, gy, item, scale_x, palette);
+            else
+                drawGlyphItem(buf, gx, gy, item, palette);
+        };
         // Vertical shaping advances the mutable y pen after each glyph.
         // Text decorations belong to the run's original inline position,
         // not to that post-glyph pen position (whose offset also varies with
@@ -4907,7 +4963,10 @@ public:
                     int fb_len = fb_t_end - fb_t_start;
                     // (width and text_decoration_back_gap are only used for
                     // text decoration, that we dropped: no update needed)
-                    int fb_advance = fallback->DrawTextString( buf, x, fb_y,
+                    // A scaled run: the fallback scales its glyphs about its
+                    // own start, so give it the scaled position of the pen.
+                    int fb_x = scale_x ? x0 + (int)(((lInt64)(x - x0) * scale_x + 0x8000) >> 16) : x;
+                    int fb_advance = fallback->DrawTextString( buf, fb_x, fb_y,
                        fb_text, fb_len,
                        def_char, palette, fb_addHyphen, lang_cfg, fb_flags, letter_spacing,
                        width, text_decoration_back_gap, target_w, target_h, svg_collector );
@@ -5302,7 +5361,7 @@ public:
                                                     && gy + (int)item->bmp_height <= clip.bottom)
                                                 ltext_vert_exact_hanging_active_clip_count++;
                                         }
-                                        drawGlyphItem(buf, gx, gy, item, palette);
+                                        drawItem(gx, gy, item);
                                     }
                                 }
                                 // In vertical-rl mode, glyphs within a multi-char word advance
@@ -5370,9 +5429,9 @@ public:
                 }
                 if (item) {
                     w = item->advance;
-                    drawGlyphItem(buf, draw_x + item->origin_x,
+                    drawItem(draw_x + item->origin_x,
                                    y + _baseline - item->origin_y,
-                                   item, palette);
+                                   item);
                     x  += w; // + letter_spacing; (let's not add any letter-spacing after hyphen)
                 }
             }
@@ -5507,9 +5566,9 @@ public:
                             x += (posInfo.width * cjk_width_scale_percent / 100 - posInfo.width) / 2;
                             cjk_dx = x0 + width - x - posInfo.width;
                         }
-                        drawGlyphItem(buf, x + item->origin_x + posInfo.offset,
+                        drawItem(x + item->origin_x + posInfo.offset,
                             y + _baseline - item->origin_y,
-                            item, palette);
+                            item);
                         // Assume zero advance means it's a diacritic, and we should not apply
                         // any letter spacing on this char (now, and when justifying)
                         if ( posInfo.width != 0 )
@@ -5632,9 +5691,9 @@ public:
                         x += (w * cjk_width_scale_percent / 100 - w) / 2;
                         w = x0 + width - x;
                     }
-                    drawGlyphItem(buf, x + FONT_METRIC_TO_PX(kerning) + item->origin_x,
+                    drawItem(x + FONT_METRIC_TO_PX(kerning) + item->origin_x,
                         y + _baseline - item->origin_y,
-                        item, palette);
+                        item);
 
                     // Assume zero advance means it's a diacritic, and we should not apply
                     // any letter spacing on this char (now, and when justifying)
@@ -5650,10 +5709,13 @@ public:
 
         int advance = x - x0;
         if ( flags & LFNT_DRAW_DECORATION_MASK ) {
-            if ( drawVerticalTextDecorations(buf, x0, text_origin_y, width, advance,
+            // Decorations follow the drawn (scaled) glyphs.
+            int drawn_advance = scale_x ? (int)(((lInt64)advance * scale_x + 0x8000) >> 16) : advance;
+            if ( drawVerticalTextDecorations(buf, x0, text_origin_y, width, drawn_advance,
                     _size, _height, _underline_thickness,
                     text_decoration_back_gap, target_h, flags) )
                 return advance;
+            x = x0 + drawn_advance;
             // text decoration: underline, etc.
             // Don't overflow the provided width (which may be lower than our
             // pen x if last glyph was a space not accounted in word width)

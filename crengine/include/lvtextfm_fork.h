@@ -197,6 +197,7 @@ struct VerticalWordPlacement {
     bool skip_draw = false;
     bool rotated = false;
     bool exact_hanging = false;
+    int scale_x = 0; // with LFNT_HINT_SCALE_X: horizontal scale (16.16) of a compressed TCY run
 };
 
 VerticalWordPlacement applyVerticalWordDraw(
