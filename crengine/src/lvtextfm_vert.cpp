@@ -588,18 +588,23 @@ bool isVerticalRotatedWord( LVFormatter * fmt, formatted_word_t * word ) {
             (word->flags & LTEXT_WORD_IS_TCY) != 0).rotated;
 }
 
-// Non-CJK text is LuaTeX-ja's class [100]: it takes
-// the JFM glue of body CJK, so nothing after an opening bracket or before a
-// closing one, and the half-em blank of 、。」 and before 「 is kept.
+// Ordinary non-CJK text takes LuaTeX-ja class [100] glue.
 static JLReqVertGlueSpec getVerticalBoundaryGlue(bool prev_cjk, JLReqVertClass prev,
         bool curr_cjk, JLReqVertClass curr, bool auto_tcy_boundary) {
     if ( prev_cjk && curr_cjk )
         return getJLReqVertGlueSpec(prev, curr);
     JLReqVertGlueSpec spec;
-    // JLReq 3.2.5 sets TCY solid against adjacent kanji and kana.
-    if ( auto_tcy_boundary && ((prev_cjk && prev == JLREQ_VERT_CJK_BODY)
-            || (curr_cjk && curr == JLREQ_VERT_CJK_BODY)) )
+    if ( auto_tcy_boundary ) {
+        // JLReq Table 1, cl-30 against Japanese text: half an em after
+        // 、。」 or before 「, a quarter around ・, and solid otherwise.
+        if ( (prev_cjk && (prev == JLREQ_VERT_CLOSE_BRACKET_COMMA || prev == JLREQ_VERT_PERIOD))
+                || (curr_cjk && curr == JLREQ_VERT_OPEN_BRACKET) )
+            spec.base_eighths = 4;
+        else if ( (prev_cjk && prev == JLREQ_VERT_MIDDLE_DOT)
+                || (curr_cjk && curr == JLREQ_VERT_MIDDLE_DOT) )
+            spec.base_eighths = 2;
         return spec;
+    }
     if ( prev_cjk )
         spec.base_eighths = getJLReqCjkToNonCjkEighths(prev);
     else if ( curr_cjk )
@@ -687,7 +692,7 @@ static VertColumnFitChar getVerticalColumnFitChar( LVFormatter* fmt, int index,
     }
 
     if ( !item.object ) {
-        item.cjk = getVerticalTextTraits(fmt->m_text + index, 1, item.cjk, false).cjk;
+        item.cjk = getVerticalTextTraits(fmt->m_text + index, 1, item.cjk, item.auto_tcy).cjk;
         if ( item.cjk )
             item.jfm_class = getJLReqVertClass(fmt->m_text[index]);
     }
@@ -1729,69 +1734,8 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                     }
                 }
             }
-            // Cascading oidashi (push-out) wrap-back: chained line-start / line-end kinsoku
-            // resolution.  A single wrap-back can leave another prohibited char
-            // exposed at the new boundary (e.g. 」」 at column head needs two
-            // wrap-backs; 漢「 at column end leaves 「 at next column head, which
-            // is then a closing-bracket-like situation if cascaded with another
-            // line-start kinsoku char).  Iterate until both ends are clean or the safety
-            // limit is hit — LuaTeX-ja's TeX-based optimizer handles this via
-            // paragraph-level badness search; we approximate with a bounded
-            // greedy cascade.
-            //
-            // Safety cap: at most 5 cascade iterations. Cascading further
-            // would shorten the column disproportionately
-            // to fix a punctuation pile-up.
-            int kinsoku_cascade = 5;
-            while ( kinsoku_cascade > 0 ) {
-                bool moved = false;
-                // line-start kinsoku wrap-back: chars JLReq prohibits at column start
-                // (closing brackets, prolonged sound mark ー, 々, ヽヾゝゞ〻, small kana, etc.).
-                if ( lastMandatoryWrap < 0 && endp > pos + 1 && endp < fmt->m_length ) {
-                    lChar32 endp_ch = fmt->m_text[endp];
-                    cjk_type_t endp_type = getCJKCharType(endp_ch);
-                    // Also treat 。/、 (full_stop/comma) as line-start-prohibited here:
-                    // a wrap-back that exposed a closing bracket can in turn expose a
-                    // 。/、 at the new column head (e.g. …だ。」と), which the burasagari
-                    // pass above no longer re-checks.  Without this the cascade exits
-                    // and 。/、 starts the column, violating 行頭禁則 and reverting the
-                    // burasagari hang.
-                    if ( endp_type == cjkt_closing_bracket
-                         || endp_type == cjkt_full_stop
-                         || endp_type == cjkt_comma
-                         || isVertLineStartProhibitedExt(endp_ch) ) {
-                        wrapPos--;
-                        endp--;
-                        moved = true;
-                    }
-                }
-                // A wrap-back may split a TCY pair. Move the entire pair
-                // before checking whether that exposes an opening bracket.
-                if ( splitsVerticalAutoTcyPair(fmt, pos, endp) ) {
-                    if ( endp == pos + 1 ) {
-                        ++endp;
-                        wrapPos = endp - 1;
-                        break;
-                    }
-                    --endp;
-                    wrapPos = endp - 1;
-                    moved = true;
-                }
-                // line-end kinsoku wrap-back: opening brackets (「（【〔 etc.) must not end a column.
-                if ( lastMandatoryWrap < 0 && wrapPos > pos ) {
-                    if ( getCJKCharType(fmt->m_text[wrapPos]) == cjkt_opening_bracket ) {
-                        wrapPos--;
-                        endp--;
-                        moved = true;
-                    }
-                }
-                if ( !moved ) break;
-                kinsoku_cascade--;
-            }
-            #endif
-
             // CJK punctuation handling at line boundaries (same as horizontal, per jlreq)
-            #if (USE_LIBUNIBREAK!=1)
+            #else
             int downSkipCount = 0;
             int upSkipCount = 0;
             if (endp > 1 && isCJKLeftPunctuation(*(fmt->m_text + endp))) {
@@ -1814,12 +1758,75 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                    wrapPos -= upSkipCount;
                 }
             }
-            // Even an emergency break must keep both halves of a pair together.
-            if ( splitsVerticalAutoTcyPair(fmt, pos, endp) ) {
-                endp += endp == pos + 1 ? 1 : -1;
-                wrapPos = endp - 1;
-            }
             #endif
+            // Cascading oidashi (push-out) wrap-back: chained line-start / line-end kinsoku
+            // resolution.  A single wrap-back can leave another prohibited char
+            // exposed at the new boundary (e.g. 」」 at column head needs two
+            // wrap-backs; 漢「 at column end leaves 「 at next column head, which
+            // is then a closing-bracket-like situation if cascaded with another
+            // line-start kinsoku char).  Iterate until both ends are clean or the safety
+            // limit is hit — LuaTeX-ja's TeX-based optimizer handles this via
+            // paragraph-level badness search; we approximate with a bounded
+            // greedy cascade.
+            //
+            // Safety cap: at most 5 cascade iterations. Cascading further
+            // would shorten the column disproportionately
+            // to fix a punctuation pile-up.
+            bool apply_kinsoku = lastMandatoryWrap < 0;
+            #if (USE_LIBUNIBREAK!=1)
+            // Retain the fallback's break selection except at a TCY boundary.
+            apply_kinsoku = apply_kinsoku && endp > pos && endp < fmt->m_length
+                    && ((fmt->m_flags[endp - 1] | fmt->m_flags[endp]) & LCHAR_AUTO_TCY);
+            #endif
+            int kinsoku_cascade = apply_kinsoku ? 5 : 0;
+            while ( kinsoku_cascade > 0 ) {
+                bool moved = false;
+                // line-start kinsoku wrap-back: chars JLReq prohibits at column start
+                // (closing brackets, prolonged sound mark ー, 々, ヽヾゝゞ〻, small kana, etc.).
+                if ( endp > pos + 1 && endp < fmt->m_length ) {
+                    lChar32 endp_ch = fmt->m_text[endp];
+                    cjk_type_t endp_type = getCJKCharType(endp_ch);
+                    // Also treat 。/、 (full_stop/comma) as line-start-prohibited here:
+                    // a wrap-back that exposed a closing bracket can in turn expose a
+                    // 。/、 at the new column head (e.g. …だ。」と), which the burasagari
+                    // pass above no longer re-checks.  Without this the cascade exits
+                    // and 。/、 starts the column, violating 行頭禁則 and reverting the
+                    // burasagari hang.
+                    if ( endp_type == cjkt_closing_bracket
+                         || endp_type == cjkt_full_stop
+                         || endp_type == cjkt_comma
+                         || isVertLineStartProhibitedExt(endp_ch) ) {
+                        wrapPos--;
+                        endp--;
+                        moved = true;
+                    }
+                }
+                // A wrap-back may split a TCY pair. Move the entire pair
+                // before checking whether that exposes an opening bracket.
+                if ( splitsVerticalAutoTcyPair(fmt, pos, endp) ) {
+                    // On a very short column, keep the pair with an opening
+                    // bracket at the column head if backing up would strand it.
+                    if ( endp == pos + 1
+                            || (endp == pos + 2 && getCJKCharType(fmt->m_text[pos]) == cjkt_opening_bracket) ) {
+                        ++endp;
+                        wrapPos = endp - 1;
+                        break;
+                    }
+                    --endp;
+                    wrapPos = endp - 1;
+                    moved = true;
+                }
+                // line-end kinsoku wrap-back: opening brackets (「（【〔 etc.) must not end a column.
+                if ( wrapPos > pos ) {
+                    if ( getCJKCharType(fmt->m_text[wrapPos]) == cjkt_opening_bracket ) {
+                        wrapPos--;
+                        endp--;
+                        moved = true;
+                    }
+                }
+                if ( !moved ) break;
+                kinsoku_cascade--;
+            }
             if (endp > fmt->m_length)
                 endp = fmt->m_length;
 

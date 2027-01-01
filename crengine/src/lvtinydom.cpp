@@ -151,7 +151,8 @@ extern const int gDOMVersionCurrent = DOM_VERSION_CURRENT;
 //         upright words, and JFM glue at CJK/non-CJK boundaries, which move
 //         words after brackets, 、。 and before 「 around TCY and sideways text.
 // 0x0058: automatic TCY changes column breaks and uses solid spacing next to kana/kanji.
-#define FORMATTING_VERSION_ID 0x0058
+// 0x0059: automatic TCY uses class 30 punctuation spacing and a shared wrap-back.
+#define FORMATTING_VERSION_ID 0x0059
 
 #ifndef DOC_DATA_COMPRESSION_LEVEL
 /// data compression level (0=no compression, 1=fast compressions, 3=normal compression)
