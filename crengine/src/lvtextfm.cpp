@@ -4838,7 +4838,9 @@ void addLineHorizontal( LVFormatter* fmt, int start, int end, int x, src_text_fr
                         }
                     }
 
-                    if ( fmt->m_has_cjk && !firstWord && fmt->m_kerning_mode != KERNING_MODE_DISABLED ) {
+                    // The vertical post-pass supplies the spacing around automatic TCY.
+                    if ( fmt->m_has_cjk && !firstWord && fmt->m_kerning_mode != KERNING_MODE_DISABLED
+                            && !((fmt->m_flags[wstart-1] | fmt->m_flags[wstart]) & LCHAR_AUTO_TCY) ) {
                         // At the boundary between a CJK segment and a segment of non-CJK chars, we want to
                         // add a bit of spacing, 1/4em as advised by clreq and jlreq.
                         // We explicitely don't do this if any boundary is some punctuation (CJK or not), as

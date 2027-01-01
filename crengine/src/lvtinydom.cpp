@@ -150,7 +150,8 @@ extern const int gDOMVersionCurrent = DOM_VERSION_CURRENT;
 // 0x0057: vertical text: no horizontal glyph-overlap correction next to
 //         upright words, and JFM glue at CJK/non-CJK boundaries, which move
 //         words after brackets, 、。 and before 「 around TCY and sideways text.
-#define FORMATTING_VERSION_ID 0x0057
+// 0x0058: automatic TCY changes column breaks and uses solid spacing next to kana/kanji.
+#define FORMATTING_VERSION_ID 0x0058
 
 #ifndef DOC_DATA_COMPRESSION_LEVEL
 /// data compression level (0=no compression, 1=fast compressions, 3=normal compression)

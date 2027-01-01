@@ -107,6 +107,12 @@ static void markVerticalAutoTcyRuns(LVFormatter *fmt)
     }
 }
 
+static bool splitsVerticalAutoTcyPair(const LVFormatter *fmt, int start, int end)
+{
+    return end > start && end < fmt->m_length
+        && (fmt->m_flags[end - 1] & fmt->m_flags[end] & LCHAR_AUTO_TCY);
+}
+
 // =============================================================================
 // Small vertical-only hooks called from upstream-shaped lvtextfm.cpp code.
 // Keeping their policy and explanatory comments here leaves only compact,
@@ -473,6 +479,7 @@ struct VertJustifyGap {
 };
 
 struct VertWordLayoutInfo {
+    bool auto_tcy;
     bool text;
     bool preformatted;
     bool object;
@@ -486,6 +493,7 @@ struct VertWordLayoutInfo {
 };
 
 struct VertColumnFitChar {
+    bool auto_tcy;
     bool cjk;
     bool object;
     bool inline_box;
@@ -495,6 +503,7 @@ struct VertColumnFitChar {
 };
 
 struct VertColumnFitState {
+    bool prev_auto_tcy;
     int used;
     int prev_class;
     int prev_cjk_class;
@@ -579,14 +588,18 @@ bool isVerticalRotatedWord( LVFormatter * fmt, formatted_word_t * word ) {
             (word->flags & LTEXT_WORD_IS_TCY) != 0).rotated;
 }
 
-// Non-CJK text (sideways words and TCY) is LuaTeX-ja's class [100]: it takes
+// Non-CJK text is LuaTeX-ja's class [100]: it takes
 // the JFM glue of body CJK, so nothing after an opening bracket or before a
 // closing one, and the half-em blank of 、。」 and before 「 is kept.
 static JLReqVertGlueSpec getVerticalBoundaryGlue(bool prev_cjk, JLReqVertClass prev,
-        bool curr_cjk, JLReqVertClass curr) {
+        bool curr_cjk, JLReqVertClass curr, bool auto_tcy_boundary) {
     if ( prev_cjk && curr_cjk )
         return getJLReqVertGlueSpec(prev, curr);
     JLReqVertGlueSpec spec;
+    // JLReq 3.2.5 sets TCY solid against adjacent kanji and kana.
+    if ( auto_tcy_boundary && ((prev_cjk && prev == JLREQ_VERT_CJK_BODY)
+            || (curr_cjk && curr == JLREQ_VERT_CJK_BODY)) )
+        return spec;
     if ( prev_cjk )
         spec.base_eighths = getJLReqCjkToNonCjkEighths(prev);
     else if ( curr_cjk )
@@ -596,6 +609,7 @@ static JLReqVertGlueSpec getVerticalBoundaryGlue(bool prev_cjk, JLReqVertClass p
 
 static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted_word_t * word ) {
     VertWordLayoutInfo info;
+    info.auto_tcy = false;
     info.text = false;
     info.preformatted = false;
     info.object = false;
@@ -623,6 +637,7 @@ static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted
     if ( !info.text )
         return info;
 
+    info.auto_tcy = (word->flags & LTEXT_WORD_IS_TCY) && (src->flags & LTEXT_AUTO_TCY);
     info.cjk = getVerticalTextTraits(src->t.text + word->t.start, (int)word->t.len,
             (word->flags & (LTEXT_WORD_IS_CJK | LTEXT_WORD_IS_FLEXIBLE_WIDTH_CJK)) != 0,
             (word->flags & LTEXT_WORD_IS_TCY) != 0).cjk;
@@ -637,6 +652,7 @@ static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted
 
 static inline void resetVerticalColumnFitState( VertColumnFitState & state ) {
     state.used = 0;
+    state.prev_auto_tcy = false;
     state.prev_class = 0;       // xkanjiskip tracker: 0 none, +1 non-CJK, -1 CJK
     state.prev_cjk_class = -1;  // JFM-glue tracker: JFM class of last CJK char
 }
@@ -644,6 +660,7 @@ static inline void resetVerticalColumnFitState( VertColumnFitState & state ) {
 static VertColumnFitChar getVerticalColumnFitChar( LVFormatter* fmt, int index,
         int fallback_em ) {
     VertColumnFitChar item;
+    item.auto_tcy = (fmt->m_flags[index] & LCHAR_AUTO_TCY) != 0;
     item.cjk = (fmt->m_flags[index] & LCHAR_IS_CJK) != 0;
     item.object = (fmt->m_flags[index] & LCHAR_IS_OBJECT) != 0;
     item.inline_box = item.object && fmt->m_charindex[index] == INLINEBOX_CHAR_INDEX;
@@ -690,11 +707,12 @@ static int addVerticalColumnFitChar( VertColumnFitState & state,
         JLReqVertClass prev = state.prev_cjk_class >= 0
             ? (JLReqVertClass)state.prev_cjk_class : JLREQ_VERT_OTHER;
         JLReqVertGlueSpec spec = getVerticalBoundaryGlue(state.prev_class < 0,
-                prev, item.cjk, item.jfm_class);
+                prev, item.cjk, item.jfm_class, state.prev_auto_tcy || item.auto_tcy);
         effective_advance += vertEighthsToPx(item.em, spec.base_eighths);
     }
 
     state.used += effective_advance;
+    state.prev_auto_tcy = item.auto_tcy;
     if ( item.object ) {
         state.prev_class = 0;
         state.prev_cjk_class = -1;
@@ -922,7 +940,7 @@ void alignLineHorizontalVerticalPostPass( LVFormatter* fmt, formatted_line_t * f
             JLReqVertGlueSpec jfm_spec;
             if ( have_prev_info && curr_info.text && prev_info.text ) {
                 jfm_spec = getVerticalBoundaryGlue(prev_info.cjk, prev_info.jfm_class,
-                        curr_info.cjk, curr_info.jfm_class);
+                        curr_info.cjk, curr_info.jfm_class, prev_info.auto_tcy || curr_info.auto_tcy);
                 int base_glue = vertEighthsToPx(curr_info.em, jfm_spec.base_eighths);
                 if ( base_glue > 0 )
                     vert_layout_min_x += base_glue;
@@ -1721,10 +1739,8 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
             // paragraph-level badness search; we approximate with a bounded
             // greedy cascade.
             //
-            // Safety cap: at most 5 cascade iterations.  Each iteration can move
-            // both the line-start and the line-end boundary back by one char, so
-            // the true bound is up to 10 chars pushed back from a single column
-            // break.  Cascading further would shorten the column disproportionately
+            // Safety cap: at most 5 cascade iterations. Cascading further
+            // would shorten the column disproportionately
             // to fix a punctuation pile-up.
             int kinsoku_cascade = 5;
             while ( kinsoku_cascade > 0 ) {
@@ -1748,6 +1764,18 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                         endp--;
                         moved = true;
                     }
+                }
+                // A wrap-back may split a TCY pair. Move the entire pair
+                // before checking whether that exposes an opening bracket.
+                if ( splitsVerticalAutoTcyPair(fmt, pos, endp) ) {
+                    if ( endp == pos + 1 ) {
+                        ++endp;
+                        wrapPos = endp - 1;
+                        break;
+                    }
+                    --endp;
+                    wrapPos = endp - 1;
+                    moved = true;
                 }
                 // line-end kinsoku wrap-back: opening brackets (「（【〔 etc.) must not end a column.
                 if ( lastMandatoryWrap < 0 && wrapPos > pos ) {
@@ -1786,16 +1814,14 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                    wrapPos -= upSkipCount;
                 }
             }
-            #endif
-            if (endp > fmt->m_length)
-                endp = fmt->m_length;
-
             // Even an emergency break must keep both halves of a pair together.
-            if ( endp > pos && endp < fmt->m_length
-                    && (fmt->m_flags[endp-1] & fmt->m_flags[endp] & LCHAR_AUTO_TCY) ) {
+            if ( splitsVerticalAutoTcyPair(fmt, pos, endp) ) {
                 endp += endp == pos + 1 ? 1 : -1;
                 wrapPos = endp - 1;
             }
+            #endif
+            if (endp > fmt->m_length)
+                endp = fmt->m_length;
 
             if ( is_css_first_line ) {
                 is_css_first_line = false;
