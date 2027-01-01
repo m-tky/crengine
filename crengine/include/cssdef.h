@@ -380,6 +380,7 @@ enum css_text_combine_upright_t {
     css_tcu_digits_2,   // combine ASCII digit runs of up to 2 characters
     css_tcu_digits_3,   // combine ASCII digit runs of up to 3 characters
     css_tcu_digits_4,   // combine ASCII digit runs of up to 4 characters
+    css_tcu_unspecified, // allow reader auto-combination only without an author declaration
 };
 
 /// text-emphasis-style property values (kenten/bouten emphasis marks)
@@ -548,7 +549,8 @@ enum css_generic_value_t {
 #define CSS_CR_HINT_EXTEND_FOOTNOTE_INPAGE  0x10000000 // -cr-hint: extend-footnote-inpage
 
 // A few of them are inheritable, most are not.
-#define CSS_CR_HINT_INHERITABLE_MASK        0x0000000E
+#define CSS_CR_HINT_AUTO_TCY                0x00000040
+#define CSS_CR_HINT_INHERITABLE_MASK        (0x0000000E | CSS_CR_HINT_AUTO_TCY)
 #define CSS_CR_HINT_INHERITABLE_EARLY_MASK  0x00800000 // inherited before stylesheets are applied
 
 // Macro for easier checking

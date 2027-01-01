@@ -103,7 +103,7 @@ extern const int gDOMVersionCurrent = DOM_VERSION_CURRENT;
 // increment to force complete reload/reparsing of old file
 // vwm6: discard page splits made before forced writing-mode boundary and
 // negative-margin fixes. Keep fork and upstream caches distinct.
-#define CACHE_FILE_FORMAT_VERSION "3.05.84k-vwm6"
+#define CACHE_FILE_FORMAT_VERSION "3.05.84k-vwm7"
 /// increment following value to force re-formatting of old book after load
 // 0x0036: vertical-rl page splitter uses a separate vert_split_page_h field
 //         (= page_width) for page-split boundaries while keeping page_h at
@@ -150,7 +150,9 @@ extern const int gDOMVersionCurrent = DOM_VERSION_CURRENT;
 // 0x0057: vertical text: no horizontal glyph-overlap correction next to
 //         upright words, and JFM glue at CJK/non-CJK boundaries, which move
 //         words after brackets, 、。 and before 「 around TCY and sideways text.
-#define FORMATTING_VERSION_ID 0x0057
+// 0x0058: automatic TCY changes column breaks and uses solid spacing next to kana/kanji.
+// 0x0059: automatic TCY uses class 30 punctuation spacing and a shared wrap-back.
+#define FORMATTING_VERSION_ID 0x0059
 
 #ifndef DOC_DATA_COMPRESSION_LEVEL
 /// data compression level (0=no compression, 1=fast compressions, 3=normal compression)
@@ -10785,6 +10787,27 @@ lvPoint ldomXPointer::toPoint(bool extended) const
     return rc.topLeft();
 }
 
+// A vertical TCY run sets its characters horizontally inside one column slot
+// [word->x, word->x + word->width]; horizontal glyph advances do not map onto
+// the vertical inline axis.
+static void setVerticalTcyCharRect(lvRect & rect, const lvRect & rc,
+    const formatted_line_t * frmline, const formatted_word_t * word,
+    int offset, bool extended)
+{
+    rect.top = rc.top + frmline->y;
+    rect.bottom = rect.top + frmline->height;
+    if ( offset >= word->t.start + word->t.len ) {
+        rect.left = word->x + word->width + rc.left + frmline->x;
+        rect.right = rect.left + 1;
+    }
+    else {
+        rect.left = word->x + rc.left + frmline->x;
+        rect.right = extended
+            ? (rect.left + (word->width > 0 ? word->width : 1))
+            : (rect.left + 1);
+    }
+}
+
 /// returns caret rectangle for pointer inside formatted document
 // (with extended=true, consider paddings and borders)
 // Note that extended / ldomXPointer::getRectEx() is only used (by cre.cpp)
@@ -11200,6 +11223,15 @@ bool ldomXPointer::getRect(lvRect & rect, bool extended, bool adjusted, int * ct
                                     }
                                     return true;
                                 }
+                                if ( word->flags & LTEXT_WORD_IS_TCY ) {
+                                    setVerticalTcyCharRect(rect, rc, frmline, word, offset, extended);
+                                    if ( ctxFlags ) {
+                                        *ctxFlags |= ctxFlagsBase;
+                                        if ( word_is_rtl )
+                                            *ctxFlags |= RECT_CTX_IS_RTL;
+                                    }
+                                    return true;
+                                }
                                 lUInt32 hints = WORD_FLAGS_TO_FNT_FLAGS(word->flags);
                                 font->measureText(
                                     str.c_str()+word->t.start,
@@ -11363,6 +11395,11 @@ bool ldomXPointer::getRect(lvRect & rect, bool extended, bool adjusted, int * ct
                             rect.top = rc.top + frmline->y;
                             rect.right = rect.left + 1;
                             rect.bottom = rect.top + frmline->height;
+                            // No ctxFlags to set
+                            return true;
+                        }
+                        if ( word->flags & LTEXT_WORD_IS_TCY ) {
+                            setVerticalTcyCharRect(rect, rc, frmline, word, offset, extended);
                             // No ctxFlags to set
                             return true;
                         }

@@ -4196,8 +4196,9 @@ void addLineHorizontal( LVFormatter* fmt, int start, int end, int x, src_text_fr
                               || lastWord
                               || isRTL != lastIsRTL
                               || bidiLogicalIndicesShift
-                              || scriptChanged
+                              || (scriptChanged && !(fmt->m_flags[i-1] & fmt->m_flags[i] & LCHAR_AUTO_TCY))
                               || isToIgnore
+                              || ((fmt->m_flags[i] ^ fmt->m_flags[i-1]) & LCHAR_AUTO_TCY)
                               || (fmt->m_flags[wstart] & LCHAR_IS_CJK) // a CJK char makes its own word
                               || (fmt->m_flags[i] & LCHAR_IS_CJK) // a CJK char ends previous word
                              ) ) {
@@ -4705,6 +4706,8 @@ void addLineHorizontal( LVFormatter* fmt, int start, int end, int x, src_text_fr
                     word->width = fmt->m_advance[i>0 ? i-1 : 0] - (wstart>0 ? fmt->m_advance[wstart-1] : 0);
                     word->min_width = word->width;
                     TR("addLine - word(%d, %d) x=%d (%d..%d)[%d] |%s|", wstart, i, frmline->width, wstart>0 ? fmt->m_advance[wstart-1] : 0, fmt->m_advance[i-1], word->width, LCSTR(lString32(fmt->m_text+wstart, i-wstart)));
+                    if ( fmt->m_flags[wstart] & LCHAR_AUTO_TCY )
+                        word->flags |= LTEXT_WORD_IS_TCY;
                     if ( is_vertical_mode )
                         applyVerticalTcyWord(fmt, srcline, word, font);
                     if ( fmt->m_flags[wstart] & LCHAR_IS_CLUSTER_TAIL ) {
@@ -4835,7 +4838,9 @@ void addLineHorizontal( LVFormatter* fmt, int start, int end, int x, src_text_fr
                         }
                     }
 
-                    if ( fmt->m_has_cjk && !firstWord && fmt->m_kerning_mode != KERNING_MODE_DISABLED ) {
+                    // The vertical post-pass supplies the spacing around automatic TCY.
+                    if ( fmt->m_has_cjk && !firstWord && fmt->m_kerning_mode != KERNING_MODE_DISABLED
+                            && !((fmt->m_flags[wstart-1] | fmt->m_flags[wstart]) & LCHAR_AUTO_TCY) ) {
                         // At the boundary between a CJK segment and a segment of non-CJK chars, we want to
                         // add a bit of spacing, 1/4em as advised by clreq and jlreq.
                         // We explicitely don't do this if any boundary is some punctuation (CJK or not), as
@@ -7345,6 +7350,7 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                     bool vert_skip_draw = false;
                     bool word_is_latin_in_vertical = false;
                     bool word_is_exact_hanging = false;
+                    LVFontRef fitted_font;
                     if ( srcline->flags & LTEXT_MATH_TRANSFORM ) {
                         ldomNode * node = (ldomNode *) srcline->object;
                         // Parent of text node, which, having this flag, must be erm_final
@@ -7361,8 +7367,10 @@ void LFormattedText::Draw( LVDrawBuf * buf, int x, int y, ldomMarkedRangeList * 
                             // Fork: placement and orientation are resolved together;
                             // the helper also advances the per-column draw state.
                             VerticalWordPlacement placement = applyVerticalWordDraw(
-                                m_pbuffer, frmline, srcline, word, font,
+                                m_pbuffer, frmline, srcline, word, font, fitted_font,
                                 y, line_x, clip, vertical_line_has_image, drawFlags, vstate);
+                            if ( !fitted_font.isNull() )
+                                font = fitted_font.get();
                             x0 = placement.x;
                             y0 = placement.y;
                             vert_skip_draw = placement.skip_draw;

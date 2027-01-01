@@ -20,6 +20,99 @@
 // the enclosing translation unit — no local re-#define or forward decl needed.
 #include <vector>
 
+static bool isAsciiAlphaNumeric(lChar32 ch)
+{
+    return (ch >= U'0' && ch <= U'9') || (ch >= U'A' && ch <= U'Z')
+        || (ch >= U'a' && ch <= U'z');
+}
+
+// Treat non-CJK letters, digits, and combining modifiers as part of the same
+// word or number token so that runs like "éA" are rejected as a whole rather
+// than split before the length limit is applied.
+static bool isAutoTcyWordOrNumberChar(lChar32 ch, lUInt16 flags)
+{
+    if ( flags & (LCHAR_IS_CJK | LCHAR_IS_OBJECT) )
+        return false;
+    return (lGetCharProps(ch) & (CH_PROP_ALPHA | CH_PROP_DIGIT | CH_PROP_MODIFIER)) != 0;
+}
+
+// Keep phrases such as "I am" and "I have 3D books" together, and avoid
+// splitting numbers such as "1.2", even across inline styles. CJK text,
+// objects, and full-width punctuation delimit phrases.
+static bool hasTcyNeighbor(const LVFormatter *fmt, int pos, int step)
+{
+    const int length = fmt->m_length;
+    const lChar32 *text = fmt->m_text;
+    for ( ; pos >= 0 && pos < length; pos += step ) {
+        lUInt16 flags = fmt->m_flags[pos];
+        if ( flags & LCHAR_IS_OBJECT )
+            break;
+        lChar32 ch = text[pos];
+        if ( isAutoTcyWordOrNumberChar(ch, flags) )
+            return true;
+        // Skip ASCII spaces and punctuation, non-breaking spaces, soft/Unicode
+        // hyphens, and smart quotes. Check smart quotes even when a CJK font
+        // marks them LCHAR_IS_CJK.
+        if ( (ch < U' ' || ch > U'~') && ch != U'\t' && ch != 0x00A0
+                && ch != 0x00AD && ch != 0x2010 && ch != 0x2011
+                && ch != 0x202F && ch != 0x2018 && ch != 0x2019
+                && ch != 0x201C && ch != 0x201D )
+            break;
+    }
+    return false;
+}
+
+// Adjust the cumulative advances in one pass before line fitting. Read the
+// whole word or number token across style boundaries and check phrase
+// boundaries before applying the length limit, then combine only within one source.
+static void markVerticalAutoTcyRuns(LVFormatter *fmt)
+{
+    if ( !css_wm_is_vertical(fmt->m_writing_mode) )
+        return;
+    const int length = fmt->m_length;
+    const lChar32 *text = fmt->m_text;
+    int offset = 0;
+    for ( int i = 0; i < length; ) {
+        if ( !isAutoTcyWordOrNumberChar(text[i], fmt->m_flags[i]) ) {
+            fmt->m_advance[i++] += offset;
+            continue;
+        }
+        int end = i + 1;
+        while ( end < length && isAutoTcyWordOrNumberChar(text[end], fmt->m_flags[end]) )
+            end++;
+        src_text_fragment_t *src = fmt->m_srcs[i];
+        bool eligible = (end - i <= 2)
+            && src && (src->flags & LTEXT_AUTO_TCY) && src->t.font
+            && fmt->m_srcs[end - 1] == src;
+        for ( int j = i; eligible && j < end; j++ ) {
+            if ( fmt->m_srcs[j] != src || !isAsciiAlphaNumeric(text[j]) )
+                eligible = false;
+        }
+        if ( eligible && (hasTcyNeighbor(fmt, i - 1, -1) || hasTcyNeighbor(fmt, end, 1)) )
+            eligible = false;
+        if ( !eligible ) {
+            while ( i < end )
+                fmt->m_advance[i++] += offset;
+            continue;
+        }
+        int before = i > 0 ? fmt->m_advance[i-1] : 0;
+        int after = before + ((LVFont *)src->t.font)->getSize();
+        offset = after - fmt->m_advance[end-1];
+        for ( ; i < end; i++ ) {
+            fmt->m_flags[i] |= LCHAR_AUTO_TCY;
+            if ( i + 1 < end )
+                fmt->m_flags[i] &= ~LCHAR_ALLOW_WRAP_AFTER;
+            fmt->m_advance[i] = after;
+        }
+    }
+}
+
+static bool splitsVerticalAutoTcyPair(const LVFormatter *fmt, int start, int end)
+{
+    return end > start && end < fmt->m_length
+        && (fmt->m_flags[end - 1] & fmt->m_flags[end] & LCHAR_AUTO_TCY);
+}
+
 // =============================================================================
 // Small vertical-only hooks called from upstream-shaped lvtextfm.cpp code.
 // Keeping their policy and explanatory comments here leaves only compact,
@@ -386,6 +479,7 @@ struct VertJustifyGap {
 };
 
 struct VertWordLayoutInfo {
+    bool auto_tcy;
     bool text;
     bool preformatted;
     bool object;
@@ -399,6 +493,7 @@ struct VertWordLayoutInfo {
 };
 
 struct VertColumnFitChar {
+    bool auto_tcy;
     bool cjk;
     bool object;
     bool inline_box;
@@ -408,6 +503,7 @@ struct VertColumnFitChar {
 };
 
 struct VertColumnFitState {
+    bool prev_auto_tcy;
     int used;
     int prev_class;
     int prev_cjk_class;
@@ -492,14 +588,23 @@ bool isVerticalRotatedWord( LVFormatter * fmt, formatted_word_t * word ) {
             (word->flags & LTEXT_WORD_IS_TCY) != 0).rotated;
 }
 
-// Non-CJK text (sideways words and TCY) is LuaTeX-ja's class [100]: it takes
-// the JFM glue of body CJK, so nothing after an opening bracket or before a
-// closing one, and the half-em blank of 、。」 and before 「 is kept.
+// Ordinary non-CJK text takes LuaTeX-ja class [100] glue.
 static JLReqVertGlueSpec getVerticalBoundaryGlue(bool prev_cjk, JLReqVertClass prev,
-        bool curr_cjk, JLReqVertClass curr) {
+        bool curr_cjk, JLReqVertClass curr, bool auto_tcy_boundary) {
     if ( prev_cjk && curr_cjk )
         return getJLReqVertGlueSpec(prev, curr);
     JLReqVertGlueSpec spec;
+    if ( auto_tcy_boundary ) {
+        // JLReq Table 1, cl-30 against Japanese text: half an em after
+        // 、。」 or before 「, a quarter around ・, and solid otherwise.
+        if ( (prev_cjk && (prev == JLREQ_VERT_CLOSE_BRACKET_COMMA || prev == JLREQ_VERT_PERIOD))
+                || (curr_cjk && curr == JLREQ_VERT_OPEN_BRACKET) )
+            spec.base_eighths = 4;
+        else if ( (prev_cjk && prev == JLREQ_VERT_MIDDLE_DOT)
+                || (curr_cjk && curr == JLREQ_VERT_MIDDLE_DOT) )
+            spec.base_eighths = 2;
+        return spec;
+    }
     if ( prev_cjk )
         spec.base_eighths = getJLReqCjkToNonCjkEighths(prev);
     else if ( curr_cjk )
@@ -509,6 +614,7 @@ static JLReqVertGlueSpec getVerticalBoundaryGlue(bool prev_cjk, JLReqVertClass p
 
 static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted_word_t * word ) {
     VertWordLayoutInfo info;
+    info.auto_tcy = false;
     info.text = false;
     info.preformatted = false;
     info.object = false;
@@ -536,6 +642,7 @@ static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted
     if ( !info.text )
         return info;
 
+    info.auto_tcy = (word->flags & LTEXT_WORD_IS_TCY) && (src->flags & LTEXT_AUTO_TCY);
     info.cjk = getVerticalTextTraits(src->t.text + word->t.start, (int)word->t.len,
             (word->flags & (LTEXT_WORD_IS_CJK | LTEXT_WORD_IS_FLEXIBLE_WIDTH_CJK)) != 0,
             (word->flags & LTEXT_WORD_IS_TCY) != 0).cjk;
@@ -550,6 +657,7 @@ static VertWordLayoutInfo getVerticalWordLayoutInfo( LVFormatter* fmt, formatted
 
 static inline void resetVerticalColumnFitState( VertColumnFitState & state ) {
     state.used = 0;
+    state.prev_auto_tcy = false;
     state.prev_class = 0;       // xkanjiskip tracker: 0 none, +1 non-CJK, -1 CJK
     state.prev_cjk_class = -1;  // JFM-glue tracker: JFM class of last CJK char
 }
@@ -557,6 +665,7 @@ static inline void resetVerticalColumnFitState( VertColumnFitState & state ) {
 static VertColumnFitChar getVerticalColumnFitChar( LVFormatter* fmt, int index,
         int fallback_em ) {
     VertColumnFitChar item;
+    item.auto_tcy = (fmt->m_flags[index] & LCHAR_AUTO_TCY) != 0;
     item.cjk = (fmt->m_flags[index] & LCHAR_IS_CJK) != 0;
     item.object = (fmt->m_flags[index] & LCHAR_IS_OBJECT) != 0;
     item.inline_box = item.object && fmt->m_charindex[index] == INLINEBOX_CHAR_INDEX;
@@ -583,7 +692,7 @@ static VertColumnFitChar getVerticalColumnFitChar( LVFormatter* fmt, int index,
     }
 
     if ( !item.object ) {
-        item.cjk = getVerticalTextTraits(fmt->m_text + index, 1, item.cjk, false).cjk;
+        item.cjk = getVerticalTextTraits(fmt->m_text + index, 1, item.cjk, item.auto_tcy).cjk;
         if ( item.cjk )
             item.jfm_class = getJLReqVertClass(fmt->m_text[index]);
     }
@@ -603,11 +712,12 @@ static int addVerticalColumnFitChar( VertColumnFitState & state,
         JLReqVertClass prev = state.prev_cjk_class >= 0
             ? (JLReqVertClass)state.prev_cjk_class : JLREQ_VERT_OTHER;
         JLReqVertGlueSpec spec = getVerticalBoundaryGlue(state.prev_class < 0,
-                prev, item.cjk, item.jfm_class);
+                prev, item.cjk, item.jfm_class, state.prev_auto_tcy || item.auto_tcy);
         effective_advance += vertEighthsToPx(item.em, spec.base_eighths);
     }
 
     state.used += effective_advance;
+    state.prev_auto_tcy = item.auto_tcy;
     if ( item.object ) {
         state.prev_class = 0;
         state.prev_cjk_class = -1;
@@ -835,7 +945,7 @@ void alignLineHorizontalVerticalPostPass( LVFormatter* fmt, formatted_line_t * f
             JLReqVertGlueSpec jfm_spec;
             if ( have_prev_info && curr_info.text && prev_info.text ) {
                 jfm_spec = getVerticalBoundaryGlue(prev_info.cjk, prev_info.jfm_class,
-                        curr_info.cjk, curr_info.jfm_class);
+                        curr_info.cjk, curr_info.jfm_class, prev_info.auto_tcy || curr_info.auto_tcy);
                 int base_glue = vertEighthsToPx(curr_info.em, jfm_spec.base_eighths);
                 if ( base_glue > 0 )
                     vert_layout_min_x += base_glue;
@@ -1208,6 +1318,12 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
         fmt->copyText( start, end );
         // measure paragraph text (with LFNT_HINT_IS_VERTICAL, uses y_advance)
         fmt->measureText();
+        for ( int i = start; i < end; i++ ) {
+            if ( fmt->m_pbuffer->srctext[i].flags & LTEXT_AUTO_TCY ) {
+                markVerticalAutoTcyRuns(fmt);
+                break;
+            }
+        }
 
         // We keep as 'para' the first source text, as it carries
         // the text alignment to use with all added lines.
@@ -1618,59 +1734,8 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                     }
                 }
             }
-            // Cascading oidashi (push-out) wrap-back: chained line-start / line-end kinsoku
-            // resolution.  A single wrap-back can leave another prohibited char
-            // exposed at the new boundary (e.g. 」」 at column head needs two
-            // wrap-backs; 漢「 at column end leaves 「 at next column head, which
-            // is then a closing-bracket-like situation if cascaded with another
-            // line-start kinsoku char).  Iterate until both ends are clean or the safety
-            // limit is hit — LuaTeX-ja's TeX-based optimizer handles this via
-            // paragraph-level badness search; we approximate with a bounded
-            // greedy cascade.
-            //
-            // Safety cap: at most 5 cascade iterations.  Each iteration can move
-            // both the line-start and the line-end boundary back by one char, so
-            // the true bound is up to 10 chars pushed back from a single column
-            // break.  Cascading further would shorten the column disproportionately
-            // to fix a punctuation pile-up.
-            int kinsoku_cascade = 5;
-            while ( kinsoku_cascade > 0 ) {
-                bool moved = false;
-                // line-start kinsoku wrap-back: chars JLReq prohibits at column start
-                // (closing brackets, prolonged sound mark ー, 々, ヽヾゝゞ〻, small kana, etc.).
-                if ( lastMandatoryWrap < 0 && endp > pos + 1 && endp < fmt->m_length ) {
-                    lChar32 endp_ch = fmt->m_text[endp];
-                    cjk_type_t endp_type = getCJKCharType(endp_ch);
-                    // Also treat 。/、 (full_stop/comma) as line-start-prohibited here:
-                    // a wrap-back that exposed a closing bracket can in turn expose a
-                    // 。/、 at the new column head (e.g. …だ。」と), which the burasagari
-                    // pass above no longer re-checks.  Without this the cascade exits
-                    // and 。/、 starts the column, violating 行頭禁則 and reverting the
-                    // burasagari hang.
-                    if ( endp_type == cjkt_closing_bracket
-                         || endp_type == cjkt_full_stop
-                         || endp_type == cjkt_comma
-                         || isVertLineStartProhibitedExt(endp_ch) ) {
-                        wrapPos--;
-                        endp--;
-                        moved = true;
-                    }
-                }
-                // line-end kinsoku wrap-back: opening brackets (「（【〔 etc.) must not end a column.
-                if ( lastMandatoryWrap < 0 && wrapPos > pos ) {
-                    if ( getCJKCharType(fmt->m_text[wrapPos]) == cjkt_opening_bracket ) {
-                        wrapPos--;
-                        endp--;
-                        moved = true;
-                    }
-                }
-                if ( !moved ) break;
-                kinsoku_cascade--;
-            }
-            #endif
-
             // CJK punctuation handling at line boundaries (same as horizontal, per jlreq)
-            #if (USE_LIBUNIBREAK!=1)
+            #else
             int downSkipCount = 0;
             int upSkipCount = 0;
             if (endp > 1 && isCJKLeftPunctuation(*(fmt->m_text + endp))) {
@@ -1694,6 +1759,74 @@ void processParagraphVertical( LVFormatter* fmt, int start, int end, bool isLast
                 }
             }
             #endif
+            // Cascading oidashi (push-out) wrap-back: chained line-start / line-end kinsoku
+            // resolution.  A single wrap-back can leave another prohibited char
+            // exposed at the new boundary (e.g. 」」 at column head needs two
+            // wrap-backs; 漢「 at column end leaves 「 at next column head, which
+            // is then a closing-bracket-like situation if cascaded with another
+            // line-start kinsoku char).  Iterate until both ends are clean or the safety
+            // limit is hit — LuaTeX-ja's TeX-based optimizer handles this via
+            // paragraph-level badness search; we approximate with a bounded
+            // greedy cascade.
+            //
+            // Safety cap: at most 5 cascade iterations. Cascading further
+            // would shorten the column disproportionately
+            // to fix a punctuation pile-up.
+            bool apply_kinsoku = lastMandatoryWrap < 0;
+            #if (USE_LIBUNIBREAK!=1)
+            // Retain the fallback's break selection except at a TCY boundary.
+            apply_kinsoku = apply_kinsoku && endp > pos && endp < fmt->m_length
+                    && ((fmt->m_flags[endp - 1] | fmt->m_flags[endp]) & LCHAR_AUTO_TCY);
+            #endif
+            int kinsoku_cascade = apply_kinsoku ? 5 : 0;
+            while ( kinsoku_cascade > 0 ) {
+                bool moved = false;
+                // line-start kinsoku wrap-back: chars JLReq prohibits at column start
+                // (closing brackets, prolonged sound mark ー, 々, ヽヾゝゞ〻, small kana, etc.).
+                if ( endp > pos + 1 && endp < fmt->m_length ) {
+                    lChar32 endp_ch = fmt->m_text[endp];
+                    cjk_type_t endp_type = getCJKCharType(endp_ch);
+                    // Also treat 。/、 (full_stop/comma) as line-start-prohibited here:
+                    // a wrap-back that exposed a closing bracket can in turn expose a
+                    // 。/、 at the new column head (e.g. …だ。」と), which the burasagari
+                    // pass above no longer re-checks.  Without this the cascade exits
+                    // and 。/、 starts the column, violating 行頭禁則 and reverting the
+                    // burasagari hang.
+                    if ( endp_type == cjkt_closing_bracket
+                         || endp_type == cjkt_full_stop
+                         || endp_type == cjkt_comma
+                         || isVertLineStartProhibitedExt(endp_ch) ) {
+                        wrapPos--;
+                        endp--;
+                        moved = true;
+                    }
+                }
+                // A wrap-back may split a TCY pair. Move the entire pair
+                // before checking whether that exposes an opening bracket.
+                if ( splitsVerticalAutoTcyPair(fmt, pos, endp) ) {
+                    // On a very short column, keep the pair with an opening
+                    // bracket at the column head if backing up would strand it.
+                    if ( endp == pos + 1
+                            || (endp == pos + 2 && getCJKCharType(fmt->m_text[pos]) == cjkt_opening_bracket) ) {
+                        ++endp;
+                        wrapPos = endp - 1;
+                        break;
+                    }
+                    --endp;
+                    wrapPos = endp - 1;
+                    moved = true;
+                }
+                // line-end kinsoku wrap-back: opening brackets (「（【〔 etc.) must not end a column.
+                if ( wrapPos > pos ) {
+                    if ( getCJKCharType(fmt->m_text[wrapPos]) == cjkt_opening_bracket ) {
+                        wrapPos--;
+                        endp--;
+                        moved = true;
+                    }
+                }
+                if ( !moved ) break;
+                kinsoku_cascade--;
+            }
             if (endp > fmt->m_length)
                 endp = fmt->m_length;
 
@@ -2619,7 +2752,7 @@ void applyVerticalInlineBoxDraw(
 VerticalWordPlacement applyVerticalWordDraw(
     formatted_text_fragment_t * pbuffer,
     formatted_line_t * frmline, src_text_fragment_t * srcline,
-    formatted_word_t * word, LVFont * font,
+    formatted_word_t * word, LVFont * font, LVFontRef & fitted_font,
     int y, int line_x, const lvRect & clip, bool line_has_image,
     lUInt32 & drawFlags,
     VerticalDrawState & state)
@@ -2655,6 +2788,22 @@ VerticalWordPlacement applyVerticalWordDraw(
         int tcy_run_width = (int)font->getTextWidth(
                 srcline->t.text + word->t.start, (int)word->t.len,
                 srcline->lang_cfg);
+        // Wide pairs such as WW can otherwise overlap the next column.
+        // Use a smaller face only for automatic combinations.
+        if ( (srcline->flags & LTEXT_AUTO_TCY) && tcy_run_width > em ) {
+            ldomNode *node = (ldomNode *)srcline->object;
+            int size = em * em / tcy_run_width;
+            if ( size > 0 && node ) {
+                fitted_font = fontMan->GetFont(size, font->getWeight(), font->getItalic(),
+                    font->getFontFamily(), font->getTypeFace(), font->getFeatures(),
+                    node->getDocument()->getDocIndex(), false, NULL, node->getDocFragmentIdx());
+                if ( !fitted_font.isNull() ) {
+                    font = fitted_font.get();
+                    tcy_run_width = font->getTextWidth(srcline->t.text + word->t.start,
+                        word->t.len, srcline->lang_cfg);
+                }
+            }
+        }
         int em_x = line_x - frmline->height + (frmline->height - em) / 2;
         placement.x = em_x + (em - tcy_run_width) / 2;
         int y_slot_start = y + frmline->x + clamped_x;

@@ -4083,7 +4083,12 @@ void renderFinalBlock( ldomNode * enode, LFormattedText * txform, RenderRectAcce
         if ( style->word_break > css_wb_break_word ) { // break-all or keep-all (break-word is handled as normal)
             flags |= LTEXT_HAS_EXTRA;
         }
-        if ( style->text_combine_upright != css_tcu_none ) { // tate-chu-yoko
+        flags &= ~LTEXT_AUTO_TCY;
+        if ( style->text_combine_upright == css_tcu_unspecified ) {
+            if ( STYLE_HAS_CR_HINT(style, AUTO_TCY) && !(flags & (LTEXT_IS_TCY | LTEXT_FLAG_PREFORMATTED)) )
+                flags |= LTEXT_AUTO_TCY;
+        }
+        else if ( style->text_combine_upright != css_tcu_none ) { // tate-chu-yoko
             flags |= LTEXT_IS_TCY | LTEXT_HAS_EXTRA;
         }
         if ( style->text_emphasis_style != css_tes_none
@@ -12212,6 +12217,12 @@ static void setNodeStyleInternal( ldomNode * enode, css_style_ref_t parent_style
         pstyle->cr_hint.value |= (parent_style->cr_hint.value & CSS_CR_HINT_INHERITABLE_MASK);
         pstyle->cr_hint.type = css_val_unspecified;
     }
+
+    // Keep annotations, code and explicitly styled subtrees out of auto-TCY.
+    if ( nodeElementId == el_code || nodeElementId == el_pre || nodeElementId == el_rt
+            || nodeElementId == el_rtc || nodeElementId == el_rp
+            || pstyle->text_combine_upright != css_tcu_unspecified )
+        pstyle->cr_hint.value &= ~CSS_CR_HINT_AUTO_TCY;
 
     // font-weight
     // acording to https://developer.mozilla.org/en-US/docs/Web/CSS/font-weight#meaning_of_relative_weights

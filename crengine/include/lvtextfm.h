@@ -73,7 +73,7 @@ extern "C" {
 #define LTEXT_SRC_IS_OBJECT          0x00100000  // Source is not a text node
 #define LTEXT_HAS_TOP_BOTTOM_BORDER  0x00200000  // text should have top or bottom border (possibly from upper inline container nodes)
 #define LTEXT_IS_TCY                 0x00400000  // text-combine-upright: tate-chu-yoko
-#define LTEXT__AVAILABLE_BIT_24__    0x00800000
+#define LTEXT_AUTO_TCY               0x00800000  // eligible for automatic vertical text combination
 // "clear" handling
 #define LTEXT_SRC_IS_CLEAR_RIGHT     0x01000000  // text follows <BR style="clear: right">
 #define LTEXT_SRC_IS_CLEAR_LEFT      0x02000000  // text follows <BR style="clear: left">
